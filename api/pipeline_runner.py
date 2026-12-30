@@ -12,6 +12,7 @@ from api.job_manager import job_manager
 from utils.cost_tracker import generate_report, reset_log
 from utils.content_plan import plan_is_usable, normalize_plan
 from utils.brand_settings import merge_and_save, load_brand
+from utils.ready_folder import build as build_ready_folder
 from utils.pipeline_timer import reset as reset_timer, log_step, finish, snapshot, format_duration
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +65,12 @@ def _public_error(exc: Exception) -> str:
             "YouTube download hit a Windows file error while saving the video. "
             "Try Again once. If it keeps failing, use Upload video with the MP4 instead."
         )
+    if "Traceback (most recent call last)" in text:
+        # The full trace is already in the server window. People need the reason.
+        reason = [line.strip() for line in text.splitlines() if line.strip()][-1]
+        if "unexpected keyword argument" in reason or "ImportError" in reason or "AttributeError" in reason:
+            return f"Some app files are from different versions. Copy all files of the latest update again. ({reason[:300]})"
+        return f"{reason[:400]} (full details are in the server window)"
     return text
 
 INTERMEDIATE_DIRS = [
@@ -78,6 +85,7 @@ RENDER_DIRS = [
     "instagram_reels",
     "tiktok",
     "posts",
+    "ready_to_post",
 ]
 
 
@@ -223,7 +231,9 @@ def _package(job_id):
     for old_zip in (PROJECT_ROOT / "output").glob("campaign_*.zip"):
         old_zip.unlink()
     tmp_zip_base = PROJECT_ROOT / f"campaign_{job_id[:8]}"
-    shutil.make_archive(str(tmp_zip_base), "zip", str(PROJECT_ROOT / "output"))
+    videos, posts = build_ready_folder()
+    print(f"Ready to post: {videos} videos, {posts} text posts in output/ready_to_post")
+    shutil.make_archive(str(tmp_zip_base), "zip", str(PROJECT_ROOT / "output" / "ready_to_post"))
     final_zip_path = PROJECT_ROOT / "output" / f"campaign_{job_id[:8]}.zip"
     shutil.move(str(tmp_zip_base) + ".zip", str(final_zip_path))
     return str(final_zip_path)

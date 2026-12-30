@@ -24,6 +24,7 @@ import {
   FileVideo,
   Film,
   Home,
+  Lightbulb,
   Link2,
   LoaderCircle,
   LogOut,
@@ -34,6 +35,7 @@ import {
   Plus,
   RefreshCw,
   Rocket,
+  Scissors,
   Sparkles,
   Square,
   Trash2,
@@ -45,7 +47,10 @@ import { BrandingFields, brandPayloadFromForm, formFromBrand } from "./branding"
 import { BrandIcon } from "./BrandIcon";
 import { AuthProvider, useAuth } from "./auth";
 import { BillingPanel, PaywallCard, checkoutIsReady, paywallActive, recommendPlan, useBilling } from "./billing";
-import { QualityChips, ReviewPage } from "./review";
+import { EditorPage } from "./editor";
+import { ActiveJobBar, ActiveJobProvider, useActiveJob } from "./activeJob";
+import { InsightsPage } from "./insights";
+import { CaptionBadge, CaptionBanner, DownloadVideo, QualityChips, ReviewPage } from "./review";
 import { TranscriptPage } from "./transcript";
 import { apiUrl, creatorApi } from "./api";
 import {
@@ -55,6 +60,7 @@ import {
   PLATFORM_META,
   PROCESSING_STEPS,
   CALENDAR_PLATFORMS,
+  CLIP_KINDS,
   PLAN_PLATFORM_LABELS,
   SHOW_TYPES,
 } from "./campaign";
@@ -89,7 +95,6 @@ function Logo() {
       <BrandMark />
       <div>
         <strong>creator<span className="brand-os">OS</span></strong>
-        <span className="brand-tagline">One video. A month of content.</span>
       </div>
     </div>
   );
@@ -115,11 +120,14 @@ function AppShell({ children, step, flow = true }) {
   const user = auth.user;
   const activeIndex = FLOW_STEPS.findIndex((item) => item.id === step);
   const path = location.pathname;
+  const { job: runningJob } = useActiveJob();
   const navItems = [
     { to: "/", label: "Home", icon: Home, active: path === "/" },
-    { to: "/campaign", label: "Content", icon: Film, active: path.startsWith("/campaign") || path.startsWith("/strategy") || path.startsWith("/processing") },
+    { to: runningJob ? `/processing/${runningJob.job_id}` : "/campaign", label: "Content", busy: Boolean(runningJob), icon: Film, active: path.startsWith("/campaign") || path.startsWith("/strategy") || path.startsWith("/processing") },
     { to: "/calendar", label: "Calendar", icon: CalendarDays, active: path.startsWith("/calendar") },
     { to: "/review", label: "Review", icon: ClipboardCheck, active: path.startsWith("/review") },
+    { to: "/insights", label: "Insights", icon: Lightbulb, active: path.startsWith("/insights") },
+    { to: "/editor", label: "Clip editor", icon: Scissors, active: path.startsWith("/editor") },
     { to: "/transcript", label: "Transcript", icon: FileText, active: path.startsWith("/transcript") },
     { to: "/results/latest", label: "Library", icon: BarChart3, active: path.startsWith("/results") || path.startsWith("/complete") },
     { to: "/accounts", label: "Accounts", icon: Link2, active: path.startsWith("/accounts") },
@@ -142,25 +150,20 @@ function AppShell({ children, step, flow = true }) {
             const Icon = item.icon;
             return (
               <button
-                key={item.to}
+                key={item.label}
                 className={item.active ? "active" : ""}
+                aria-current={item.active ? "page" : undefined}
                 onClick={() => {
                   navigate(item.to);
                   setMenuOpen(false);
                 }}
               >
-                <Icon size={18} /> {item.label}
+                <Icon size={16} /> {item.label}
+                {item.busy ? <span className="nav-busy" title="A campaign is being made" /> : null}
               </button>
             );
           })}
         </nav>
-        <div className="sidebar-card">
-          <div className="mini-icon"><Sparkles size={16} /></div>
-          <div>
-            <strong>Create once</strong>
-            <p>Repurpose everywhere. Pause any date — the campaign stays.</p>
-          </div>
-        </div>
         <div className="account-chip">
           <div className="avatar">
             {(user?.email || user?.user_metadata?.full_name || "C").slice(0, 1).toUpperCase()}
@@ -170,7 +173,7 @@ function AppShell({ children, step, flow = true }) {
             <span>{user?.email || "Signed in"}</span>
           </div>
           <button className="icon-button" onClick={() => auth.signOut()} title="Sign out" aria-label="Sign out">
-            <LogOut size={17} />
+            <LogOut size={16} />
           </button>
         </div>
       </aside>
@@ -182,7 +185,6 @@ function AppShell({ children, step, flow = true }) {
           </button>
           <div className="mobile-brand"><Logo /></div>
           <div className="topbar-actions">
-            <span className="status-pill"><span /> creatorOS</span>
             <button className="ghost-button" onClick={() => navigate("/workspace")} aria-label="Account">
               <span className="avatar tiny">{(user?.email || "C").slice(0, 1).toUpperCase()}</span>
             </button>
@@ -190,6 +192,7 @@ function AppShell({ children, step, flow = true }) {
         </header>
 
         <div className="workspace">
+          <ActiveJobBar />
           {flow && (
             <div className="flow-stepper" aria-label="Campaign progress">
               {FLOW_STEPS.map((item, index) => {
@@ -279,15 +282,6 @@ function CopyButton({ text, label = "Copy" }) {
   );
 }
 
-function itemPostText(item) {
-  if (item?.post_markdown) return item.post_markdown;
-  const hook = item?.display_hook || item?.hook || "";
-  const caption = item?.display_caption || item?.summary || "";
-  return [hook && `## Hook\n${hook}`, caption && `## Caption\n${caption}`]
-    .filter(Boolean)
-    .join("\n\n");
-}
-
 const POST_STATUSES = [
   { id: "ai_generated", label: "Needs approval", tone: "ai" },
   { id: "scheduled", label: "Approved / scheduled", tone: "scheduled" },
@@ -348,16 +342,14 @@ function HomePage({ currentJob }) {
   const items = board?.items || [];
   const summary = board?.summary || {};
   const hasCampaign = items.length > 0 || Boolean(currentJob);
+  const videosAsked = ["youtube_shorts", "instagram_reels", "tiktok"]
+    .reduce((sum, key) => sum + (Number(board?.plan?.[key]?.count) || 0), 0);
+  const videosMade = items.filter((item) => item.video_file).length;
 
   return (
     <AppShell flow={false}>
       <PageHeading
         title={`${dayGreeting()}, ${displayName(auth.user)}`}
-        description={
-          hasCampaign
-            ? "Review clips, approve what ships, and manage the calendar."
-            : "Upload a long-form video to build this month’s content."
-        }
         aside={
           <button className="primary-button" onClick={() => navigate("/campaign")}>
             <Plus size={16} /> {hasCampaign ? "New campaign" : "Start a campaign"}
@@ -372,43 +364,47 @@ function HomePage({ currentJob }) {
             <div><ClipboardCheck size={19} /><span>Needs approval</span><strong>{board?.needs_review_count ?? items.filter((i) => normalizePostStatus(i.status) === "ai_generated").length}</strong></div>
             <div><Clock3 size={19} /><span>This run</span><strong>{summary.processing_human || "—"}</strong></div>
           </div>
+          {videosMade > 0 && videosMade < videosAsked ? (
+            <Notice>
+              {videosMade} of {videosAsked} planned videos were made. {board?.scan?.quick
+                ? "Choose Thorough on the Content page to search the whole recording."
+                : "The rest of this recording didn’t have moments strong enough to post."}
+            </Notice>
+          ) : null}
           <div className="home-actions">
             <button className="home-card" onClick={() => navigate("/review")}>
               <ClipboardCheck size={18} />
               <strong>Review board</strong>
-              <p>Approve or reject AI clip candidates with reasons.</p>
+            </button>
+            <button className="home-card" onClick={() => navigate("/editor")}>
+              <Scissors size={18} />
+              <strong>Clip editor</strong>
             </button>
             <button className="home-card" onClick={() => navigate(currentJob ? `/results/${currentJob}` : "/results/latest")}>
               <Film size={18} />
               <strong>Open library</strong>
-              <p>Preview cuts, captions, and downloads.</p>
             </button>
             <button className="home-card" onClick={() => navigate("/calendar")}>
               <CalendarDays size={18} />
               <strong>Content calendar</strong>
-              <p>Pause a platform or any date.</p>
             </button>
           </div>
         </>
       ) : (
         <section className="panel empty-state">
           <h2>Your workspace is ready</h2>
-          <p>Upload your first long-form video to find clips and build a content calendar.</p>
           <div className="home-actions">
             <button className="home-card" onClick={() => navigate("/campaign")}>
               <Upload size={18} />
               <strong>Upload video</strong>
-              <p>MP4 or MOV from your recorder.</p>
             </button>
             <button className="home-card" onClick={() => navigate("/accounts")}>
               <Link2 size={18} />
               <strong>Connect accounts</strong>
-              <p>Optional — connect when you’re ready to publish.</p>
             </button>
             <button className="home-card" onClick={() => navigate("/review")}>
               <ClipboardCheck size={18} />
               <strong>Review board</strong>
-              <p>Approve clips before they go live.</p>
             </button>
           </div>
         </section>
@@ -484,13 +480,6 @@ function ConnectPage({ accounts, refreshAccounts, accountBusy }) {
     }
   };
 
-  const connectCopy = {
-    youtube: "Authorize CreatorOS to upload only the Shorts you approve.",
-    instagram: "Connect Instagram to publish Reels you approve.",
-    linkedin: "Connect LinkedIn to post the drafts you approve.",
-    twitter: "Connect X to post threads you approve.",
-  };
-
   return (
     <AppShell step="connect">
       {showGuide && (
@@ -502,17 +491,8 @@ function ConnectPage({ accounts, refreshAccounts, accountBusy }) {
       )}
       <PageHeading
         title="Publishing channels"
-        description="Connect a channel now, or skip and upload a video first."
         aside={<div className="linked-count"><strong>{connectedCount}</strong> of 4 linked</div>}
       />
-      <section className="next-path">
-        <div className="next-path-step current"><span>1</span> Connect accounts</div>
-        <div className="next-path-line" />
-        <div className="next-path-step"><span>2</span> Upload one video</div>
-        <div className="next-path-line" />
-        <div className="next-path-step"><span>3</span> Get a 30-day calendar</div>
-      </section>
-
       {message && <Notice type={message.includes("success") ? "success" : "info"} onClose={() => setMessage("")}>{message}</Notice>}
 
       <div className="account-grid">
@@ -528,7 +508,6 @@ function ConnectPage({ accounts, refreshAccounts, accountBusy }) {
                 </div>
                 <div>
                   <h3>{meta.name}</h3>
-                  <p>{meta.detail}</p>
                 </div>
                 <span className={`connection-dot ${account.connected ? "on" : ""}`}>
                   {account.connected ? "Connected" : "Not connected"}
@@ -541,7 +520,6 @@ function ConnectPage({ accounts, refreshAccounts, accountBusy }) {
                       <CheckCircle2 size={18} />
                       <div>
                         <strong>{handle ? `Connected as ${handle}` : "Ready to publish"}</strong>
-                        <span>Posts stay private or draft until you approve them</span>
                       </div>
                     </div>
                     <div className="card-actions">
@@ -556,7 +534,6 @@ function ConnectPage({ accounts, refreshAccounts, accountBusy }) {
                   </>
                 ) : (
                   <>
-                    <p className="account-copy">{connectCopy[key]}</p>
                     <button className="primary-button compact" onClick={() => connectAccount(key)}>
                       <Link2 size={16} /> Connect {meta.name}
                     </button>
@@ -568,9 +545,6 @@ function ConnectPage({ accounts, refreshAccounts, accountBusy }) {
         })}
       </div>
 
-      <div className="info-strip">
-        <div><Sparkles size={18} /><span><strong>Optional step.</strong> You can generate and download a complete campaign without connecting an account.</span></div>
-      </div>
       <div className="page-actions">
         <button className="primary-button" onClick={() => navigate("/campaign")}>
           Next: upload a video <ArrowRight size={17} />
@@ -611,6 +585,10 @@ function CampaignPage({ campaign, setCampaign }) {
   const [logoUploading, setLogoUploading] = useState(false);
   const [error, setError] = useState("");
   const update = (key, value) => setCampaign((current) => ({ ...current, [key]: value }));
+  // These describe one video. Carried over to the next, they would mislead the AI.
+  const changeSource = (patch) => setCampaign((current) => ({
+    ...current, ...patch, videoAbout: "", videoSpeakers: "", knownMoments: "",
+  }));
 
   useEffect(() => {
     creatorApi.getBrand().then((brand) => {
@@ -640,8 +618,7 @@ function CampaignPage({ campaign, setCampaign }) {
     setError("");
     try {
       const result = await creatorApi.uploadSource(file);
-      update("source", result.path);
-      update("sourceName", file.name);
+      changeSource({ source: result.path, sourceName: file.name });
     } catch (uploadError) {
       setError(uploadError.message);
     } finally {
@@ -694,7 +671,6 @@ function CampaignPage({ campaign, setCampaign }) {
     <AppShell step="campaign">
       <PageHeading
         title="Add your source video"
-        description="Upload a file, or paste a URL. Leave times blank to process the full video."
       />
       <section className="panel campaign-panel">
         <div className="source-switch">
@@ -720,7 +696,7 @@ function CampaignPage({ campaign, setCampaign }) {
           </Field>
         ) : (
           <Field label="Video URL" wide>
-            <div className="input-with-icon"><Link2 size={18} /><input value={campaign.source} onChange={(e) => update("source", e.target.value)} placeholder="https://youtube.com/watch?v=…" /></div>
+            <div className="input-with-icon"><Link2 size={18} /><input value={campaign.source} onChange={(e) => changeSource({ source: e.target.value })} placeholder="https://youtube.com/watch?v=…" /></div>
           </Field>
         )}
 
@@ -742,12 +718,13 @@ function CampaignPage({ campaign, setCampaign }) {
             </Field>
           </div>
         ) : null}
-        <Field label="Show type" wide>
+        <Field label="What type of video is it?" wide>
         <div className="show-types">
           {SHOW_TYPES.map((item) => (
             <button
               type="button"
               key={item.id}
+              title={item.detail}
               className={(campaign.showType || "auto") === item.id ? "active" : ""}
               onClick={() => update("showType", item.id)}
             >
@@ -756,7 +733,69 @@ function CampaignPage({ campaign, setCampaign }) {
           ))}
         </div>
         </Field>
-
+        <div className="highlight-brief">
+          <h2>Clip preferences <em>Optional</em></h2>
+          <div className="form-grid">
+            <Field label="What is this video about?">
+              <input maxLength={300} value={campaign.videoAbout || ""} onChange={(e) => update("videoAbout", e.target.value)} placeholder="How generative AI started and where it is going" />
+            </Field>
+            <Field label="Who is in it?">
+              <input maxLength={300} value={campaign.videoSpeakers || ""} onChange={(e) => update("videoSpeakers", e.target.value)} placeholder="Asha Rao (host), Dr. John Lee (AI researcher)" />
+            </Field>
+          </div>
+          <div className="field kind-field" role="group" aria-label="What kind of clips do you want?">
+            <span>What kind of clips do you want?</span>
+            <div className="kind-chips">
+              {CLIP_KINDS.map(([id, label]) => {
+                const on = (campaign.clipKinds || []).includes(id);
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-pressed={on}
+                    onClick={() => update("clipKinds", on ? campaign.clipKinds.filter((k) => k !== id) : [...(campaign.clipKinds || []), id])}
+                  >
+                    {on ? <Check size={14} /> : <Plus size={14} />} {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="form-grid">
+            <Field label="Moments you already like">
+              <textarea rows={3} maxLength={600} value={campaign.knownMoments || ""} onChange={(e) => update("knownMoments", e.target.value)} placeholder={"12:40 story about the first job\n1:05:20 the prediction"} />
+            </Field>
+            <Field label="Anything else to look for?">
+              <textarea rows={3} maxLength={400} value={campaign.highlightFocus || ""} onChange={(e) => update("highlightFocus", e.target.value)} placeholder="Simple explanations a beginner can follow" />
+            </Field>
+            <Field label="What should it leave out?">
+              <textarea rows={3} maxLength={400} value={campaign.highlightAvoid || ""} onChange={(e) => update("highlightAvoid", e.target.value)} placeholder="Product pricing, the part about politics" />
+            </Field>
+            <div className="brief-stack">
+              <Field label="Clip length">
+                <select value={campaign.clipLength || "any"} onChange={(e) => update("clipLength", e.target.value)}>
+                  <option value="any">Auto: podcasts 40–90 seconds, comedy shorter</option>
+                  <option value="short">Short, 15–30 seconds</option>
+                  <option value="medium">Medium, 30–50 seconds</option>
+                  <option value="long">Long, 60–120 seconds</option>
+                </select>
+              </Field>
+              <Field label="Speed">
+                <select value={campaign.scanDepth || "quick"} onChange={(e) => update("scanDepth", e.target.value)}>
+                  <option value="quick">Quick, share clips across apps</option>
+                  <option value="thorough">Thorough, every post different</option>
+                </select>
+              </Field>
+              <Field label="Language spoken">
+                <select value={campaign.spokenLanguage || "auto"} onChange={(e) => update("spokenLanguage", e.target.value)}>
+                  <option value="auto">Detect automatically</option>
+                  <option value="en">English</option>
+                  <option value="hi">Hindi or Hinglish</option>
+                </select>
+              </Field>
+            </div>
+          </div>
+        </div>
         <div className="form-grid">
           <Field label="Brand name">
             <input value={campaign.brandName} onChange={(e) => update("brandName", e.target.value)} placeholder="Brand name" />
@@ -790,8 +829,7 @@ function CampaignPage({ campaign, setCampaign }) {
       <section className="panel campaign-panel" style={{ marginTop: 18 }}>
         <div className="section-heading">
           <div>
-            <span className="overline">Branding</span>
-            <h2>End screen</h2>
+            <h2>Captions and end screen</h2>
           </div>
         </div>
         <BrandingFields
@@ -849,17 +887,22 @@ function Counter({ value, onChange, min = 0, max = 30 }) {
   );
 }
 
+const platformNames = {
+  instagram_reels: "Instagram Reels",
+  youtube_shorts: "YouTube Shorts",
+  tiktok: "TikTok",
+  linkedin: "LinkedIn",
+  twitter: "X",
+};
+
 function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
   const navigate = useNavigate();
   const { billing, loading: billingLoading, busy, startCheckout, error: billingError } = useBilling();
-  const platformNames = {
-    instagram_reels: "Instagram Reels",
-    youtube_shorts: "YouTube Shorts",
-    linkedin: "LinkedIn",
-    twitter: "X",
-  };
   const totals = Object.values(plan).filter((item) => item.enabled).reduce((sum, item) => sum + item.count, 0);
   const update = (key, patch) => setPlan((current) => ({ ...current, [key]: { ...current[key], ...patch } }));
+  const videoCounts = ["youtube_shorts", "instagram_reels", "tiktok"].map((key) => (plan[key]?.enabled ? plan[key].count : 0));
+  // Quick shares clips between apps. Matches clips_wanted() on the server, which stops at 12.
+  const distinctVideos = Math.min(12, campaign.scanDepth === "thorough" ? videoCounts.reduce((a, b) => a + b, 0) : Math.max(...videoCounts));
   const checkoutReady = checkoutIsReady(billing);
   const needsPaywall = paywallActive(billing);
   const durationCapped = Boolean(
@@ -880,7 +923,6 @@ function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
     <AppShell step="strategy">
       <PageHeading
         title="Content strategy"
-        description="Choose how many posts each platform gets."
       />
       {needsPaywall ? (
         <div style={{ marginBottom: 18 }}>
@@ -919,7 +961,7 @@ function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
                   <div className="platform-icon purple">
                     <BrandIcon platform={key} size={22} label={name} />
                   </div>
-                  <div><h3>{name}</h3><p>{item.suggested}</p></div>
+                  <div><h3>{name}</h3><p>{DEFAULT_PLAN[key]?.suggested || item.suggested}</p></div>
                   <button className={`toggle ${item.enabled ? "on" : ""}`} onClick={() => update(key, { enabled: !item.enabled })} aria-label={`${item.enabled ? "Disable" : "Enable"} ${name}`}><span /></button>
                 </div>
                 <div className="strategy-controls">
@@ -941,18 +983,21 @@ function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
               <div key={key}><span>{platformNames[key]}</span><strong>{item.count}</strong></div>
             ))}
           </div>
-          <div className="summary-total"><span>Total content pieces</span><strong>{totals}</strong></div>
-          <div className="estimate-grid">
-            <div><Clock3 size={16} /><span>Estimated processing</span><strong>8–15 min</strong></div>
-            <div><Film size={16} /><span>Distinct video edits</span><strong>{(plan.youtube_shorts.enabled ? plan.youtube_shorts.count : 0) + (plan.instagram_reels.enabled ? plan.instagram_reels.count : 0)}</strong></div>
+          <div className="summary-list">
+            <div>
+              <span>Captions on the videos</span>
+              <strong>{campaign.onScreenCaptionsEnabled !== false ? "On" : "Off (change on Campaign page)"}</strong>
+            </div>
+            <div><span>Different videos</span><strong>{distinctVideos}</strong></div>
           </div>
+          <div className="summary-total"><span>Total content pieces</span><strong>{totals}</strong></div>
           <button
             className="primary-button full"
             onClick={onGenerate}
             disabled={generating || !campaign.source || blockGenerate}
           >
             {generating ? <LoaderCircle className="spin" size={18} /> : <Rocket size={18} />}
-            {needsPaywall ? "Pay to generate" : generating ? "Starting campaign…" : "Generate AI campaign"}
+            {needsPaywall ? "Pay to generate" : generating ? "Starting campaign…" : "Generate campaign"}
           </button>
         </aside>
       </div>
@@ -961,6 +1006,11 @@ function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
       </div>
     </AppShell>
   );
+}
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
 function formatRemaining(status) {
@@ -985,7 +1035,8 @@ function formatRemaining(status) {
   if (step === "transcript" && scan.max_scan_seconds) {
     const heard = Number(scan.scanned_seconds) || 0;
     const cap = Number(scan.max_scan_seconds) || 180;
-    leftover += Math.max(30, ((cap - heard) / cap) * typical.transcript);
+    // Time it by how fast this machine is actually getting through the audio.
+    leftover += heard > 60 ? ((cap - heard) * elapsed) / heard : Math.max(typical.transcript, cap / 4);
   } else {
     leftover += typical[step] || 60;
   }
@@ -1059,7 +1110,6 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
     <section className="panel calendar-panel" id="calendar">
       <div className="section-heading">
         <div>
-          <span className="overline">Content calendar</span>
           <div className="calendar-month-nav">
             <button type="button" className="icon-button" onClick={() => goMonth(-1)} disabled={monthBusy} aria-label="Previous month">
               <ArrowLeft size={16} />
@@ -1090,7 +1140,6 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
           );
         })}
       </div>
-      <p className="calendar-hint">Pause a platform for the month, or change a single post’s status.</p>
       <div className="calendar-legend status-legend">
         <span className="cal-status is-ai">AI generated</span>
         <span className="cal-status is-scheduled">Scheduled</span>
@@ -1189,6 +1238,28 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
   );
 }
 
+/** While a campaign is being made, the form pages lead to its live progress. */
+function WhenIdle({ step, children }) {
+  const { job, refresh } = useActiveJob();
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    let active = true;
+    refresh().finally(() => active && setChecked(true));
+    return () => {
+      active = false;
+    };
+  }, [refresh]);
+  if (checked && job) return <Navigate to={`/processing/${job.job_id}`} replace />;
+  if (!checked) {
+    return (
+      <AppShell step={step}>
+        <div className="loading-state"><LoaderCircle className="spin" /></div>
+      </AppShell>
+    );
+  }
+  return children;
+}
+
 function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
   const { jobId: paramJobId } = useParams();
   const navigate = useNavigate();
@@ -1198,6 +1269,8 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
     new URLSearchParams(location.search).get("view") === "progress";
   const [status, setStatus] = useState(null);
   const [pollError, setPollError] = useState("");
+  const [lost, setLost] = useState(false);
+  const { job: runningJob, dismiss, seen } = useActiveJob();
   const [stopping, setStopping] = useState(false);
   const [stopNote, setStopNote] = useState("");
   const planPlatforms = Object.keys(plan || DEFAULT_PLAN);
@@ -1223,6 +1296,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
         setPollError("");
         if (next.status === "completed" || next.status === "stopped") {
           onComplete?.(jobId);
+          seen();
           if (!stayOnProgress) {
             timer = setTimeout(() => navigate(`/complete/${jobId}`), 900);
           }
@@ -1231,6 +1305,11 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
         }
       } catch (error) {
         if (!active) return;
+        if (error.status === 404) {
+          // The server forgets a run when it is restarted. Polling can't bring it back.
+          setLost(true);
+          return;
+        }
         setPollError(error.message);
         timer = setTimeout(poll, 4000);
       }
@@ -1240,7 +1319,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
       active = false;
       clearTimeout(timer);
     };
-  }, [jobId, navigate, onComplete, stayOnProgress]);
+  }, [jobId, navigate, onComplete, stayOnProgress, seen]);
 
   const live = status?.status === "running" || status?.status === "stopping" || status?.status === "queued";
   const finished = status?.status === "completed" || status?.status === "stopped";
@@ -1253,7 +1332,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
     try {
       await creatorApi.reduceScope(jobId, { [stopPlatform]: { count: 0, enabled: false } });
       setStoppedPlatforms((current) => (current.includes(stopPlatform) ? current : [...current, stopPlatform]));
-      setStopNote(`Stopped ${label}. creatorOS will keep going on the other platforms.`);
+      setStopNote(`Stopped ${label}. The other platforms keep going.`);
       if (setPlan && plan?.[stopPlatform]) {
         setPlan({
           ...plan,
@@ -1284,7 +1363,24 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
     }
   };
 
+  if (runningJob && (!jobId || lost) && runningJob.job_id !== jobId) {
+    return <Navigate to={`/processing/${runningJob.job_id}`} replace />;
+  }
   if (!jobId) return <Navigate to="/strategy" replace />;
+  if (lost) {
+    return (
+      <AppShell flow={false}>
+        <PageHeading title="This campaign is no longer running" description="The server was restarted while it was being made." />
+        <section className="panel empty-state">
+          <h2>Start it again</h2>
+          <p>Your video link, answers and content plan are still filled in. Keep the server window open until it finishes.</p>
+          <button className="primary-button" onClick={() => { dismiss(); navigate("/campaign"); }}>
+            Start again <ArrowRight size={16} />
+          </button>
+        </section>
+      </AppShell>
+    );
+  }
 
   const progress = status?.progress_percent || 0;
   const backendSteps = status?.steps || [];
@@ -1303,13 +1399,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
                 ? "Stopping campaign"
                 : "Processing"
         }
-        description={
-          status?.status === "stopped"
-            ? status.message || "Finished work was kept. The rest was skipped."
-            : status?.status === "completed"
-              ? "Assets are edited, written, and packaged."
-              : "You can leave this page open or stop the run anytime."
-        }
+        description={status?.status === "stopped" ? status.message : ""}
         aside={
           <div className="heading-actions">
             {stayOnProgress && finished && (
@@ -1332,10 +1422,6 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
             <div><strong>{progress}%</strong><span>complete</span></div>
           </div>
           <div className="progress-copy">
-            <div className="processing-brand">
-              <BrandMark size={36} />
-              <span className="overline">creatorOS is thinking</span>
-            </div>
             <h2>
               {status?.status === "failed"
                 ? youtubeBlocked
@@ -1343,13 +1429,19 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
                   : "This run stopped"
                 : status?.step_label || activeStep?.label || "Analyzing your podcast"}
             </h2>
-            <p>
-              {status?.status === "failed"
-                ? youtubeBlocked
-                  ? "This is YouTube anti-bot, not a bad URL. Try Again — paste-a-link does not require a signed-in browser. Upload the MP4 if YouTube keeps blocking this network."
-                  : status?.error || "The campaign stopped unexpectedly."
-                : activeStep?.description || "Identifying moments, then building your month of content."}
-            </p>
+            {status?.status === "failed" ? (
+              <p>
+                {youtubeBlocked
+                  ? "YouTube refused this network. Try again, or upload the MP4."
+                  : "Your settings are saved, so you can start again."}
+              </p>
+            ) : null}
+            {scan.max_scan_seconds ? (
+              <p className="scan-line">
+                {scan.label ? `${scan.label} · ` : ""}{formatClock(scan.scanned_seconds)} of {formatClock(scan.max_scan_seconds)}
+                {scan.found ? ` · ${scan.found} strong moment${scan.found === 1 ? "" : "s"} so far` : ""}
+              </p>
+            ) : null}
             <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>
             <div className="progress-meta">
               <span><Clock3 size={15} /> Elapsed: {status?.elapsed_human || "0s"}</span>
@@ -1375,7 +1467,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
 
       <div className="processing-layout">
         <section className="panel timeline-panel">
-          <div className="section-heading"><div><span className="overline">AI agent</span><h2>What creatorOS is doing</h2></div><span>{backendSteps.filter((s) => s.status === "done").length} / 9 complete</span></div>
+          <div className="section-heading"><div><h2>Steps</h2></div><span>{backendSteps.filter((s) => s.status === "done").length} / 9 complete</span></div>
           <div className="process-timeline">
             {PROCESSING_STEPS.map((item, index) => {
               const backend = backendSteps[index] || {};
@@ -1385,7 +1477,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
                   <div className="timeline-marker">
                     {state === "done" ? <Check size={16} /> : state === "active" ? <LoaderCircle className="spin" size={17} /> : index + 1}
                   </div>
-                  <div className="timeline-copy"><strong>{item.label}</strong><span>{item.description}</span></div>
+                  <div className="timeline-copy"><strong>{item.label}</strong></div>
                   <div className="timeline-state">
                     {state === "done" ? "Done" : state === "active" ? "In progress" : state === "error" ? "Needs attention" : state === "skipped" ? "Skipped" : "Waiting"}
                   </div>
@@ -1398,7 +1490,6 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
           {live && (
             <div className="panel compact-panel stop-panel">
               <div className="summary-title"><Ban size={18} /><span>Stop a platform</span></div>
-              <p>Choose a channel, then stop it. The rest of the campaign keeps running.</p>
               <label className="field">
                 <span>Platform</span>
                 <select value={stopPlatform} onChange={(e) => setStopPlatform(e.target.value)}>
@@ -1429,22 +1520,6 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
               </button>
             </div>
           )}
-          <div className="panel compact-panel">
-            <div className="summary-title"><Sparkles size={18} /><span>Progress so far</span></div>
-            <ul className="check-list">
-              <li><CheckCircle2 size={16} /> Identified interesting moments</li>
-              <li><CheckCircle2 size={16} /> Finding potential Shorts</li>
-              <li><CheckCircle2 size={16} /> Detecting educational segments</li>
-              <li><CheckCircle2 size={16} /> Building your 30-day content strategy</li>
-            </ul>
-          </div>
-          <div className="panel compact-panel reassurance">
-            <h3>Safe to leave</h3>
-            <p>Processing continues in the background.</p>
-            <button className="secondary-button full" onClick={() => navigator.clipboard?.writeText(window.location.href)}>
-              <Link2 size={16} /> Copy link
-            </button>
-          </div>
         </aside>
       </div>
     </AppShell>
@@ -1529,17 +1604,17 @@ function CompletionPage({ currentJob }) {
     return counts;
   }, {});
 
+  // Say so when the video had fewer strong moments than the plan asked for.
+  const short = ["instagram_reels", "youtube_shorts", "tiktok"]
+    .map((key) => ({ key, asked: Number(board?.plan?.[key]?.count || 0), made: platformCounts[key] || 0 }))
+    .filter((row) => items.length && row.made < row.asked);
+
   return (
     <AppShell flow={false}>
       <section className="completion-hero">
         <div className="completion-burst"><Check size={34} /></div>
         <div>
-          <div className="eyebrow">Campaign complete</div>
-          <h1>Drafts ready — approve before anything ships</h1>
-          <p>
-            AI proposed the clips and platform copy. Open the review board, approve what your
-            agency would publish, reject the rest. Calendar stays honest about what’s approved.
-          </p>
+          <h1>Your campaign is ready</h1>
         </div>
         <div className="completion-actions">
           <button className="primary-button" onClick={() => navigate("/review")}>
@@ -1556,9 +1631,18 @@ function CompletionPage({ currentJob }) {
               <Download size={16} /> Download package
             </a>
           )}
+          <button className="secondary-button" onClick={() => navigate("/campaign")}>
+            <Plus size={16} /> New campaign
+          </button>
         </div>
       </section>
 
+      {short.length ? (
+        <Notice type="info">
+          {short.map((row) => `${platformNames[row.key]}: ${row.made} of ${row.asked}`).join(", ")}.
+          {" "}The video did not have more strong moments. Use a longer video, or make your own clip on the Insights page.
+        </Notice>
+      ) : null}
       {error && <Notice>{error}</Notice>}
 
       <CalendarMonth
@@ -1577,55 +1661,24 @@ function CompletionPage({ currentJob }) {
           <div className="kpi-icon"><Sparkles size={20} /></div>
           <span>Content pieces</span>
           <strong>{summary.total_content_pieces || items.length || "—"}</strong>
-          <small>Ready for review</small>
         </div>
         <div className="completion-kpi">
           <div className="kpi-icon"><Film size={20} /></div>
           <span>Distinct video edits</span>
           <strong>{board?.video_renders ?? "—"}</strong>
-          <small>Shorts and Reels</small>
         </div>
         <div className="completion-kpi">
           <div className="kpi-icon"><Clock3 size={20} /></div>
           <span>Processing time</span>
           <strong>{summary.processing_human || "—"}</strong>
-          <small>End-to-end</small>
         </div>
         <div className="completion-kpi">
           <div className="kpi-icon"><CalendarDays size={20} /></div>
           <span>On the calendar</span>
           <strong>{board?.calendar?.total_posts || items.length || "—"}</strong>
-          <small>Pause any platform anytime</small>
         </div>
       </div>
 
-      <div className="completion-layout">
-        <section className="panel completion-panel">
-          <div className="section-heading">
-            <div>
-              <span className="overline">Delivery summary</span>
-              <h2>Everything CreatorOS completed</h2>
-            </div>
-            <span>100% complete</span>
-          </div>
-          <div className="delivery-list">
-            {[
-              ["Source analyzed", "Audio, words, movement, scenes, and loud beats checked together"],
-              ["Moments selected", "Hooks ranked for clarity, emotion, novelty, and visual energy"],
-              ["Video edits directed", "Cuts, punch-ins, captions, and platform openings prepared"],
-              ["Platform copy written", "Titles, captions, hashtags, angles, and CTAs rewritten per channel"],
-              ["Calendar planned", "Every approved asset assigned a campaign date"],
-              ["Campaign packaged", "Final videos, copy, strategy, and schedule added to the download"],
-            ].map(([title, description]) => (
-              <div className="delivery-item" key={title}>
-                <div><Check size={15} /></div>
-                <span><strong>{title}</strong><small>{description}</small></span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <aside className="completion-side">
           <section className="panel completion-panel platform-delivery">
             <div className="summary-title"><BarChart3 size={18} /><span>Platform delivery</span></div>
             <div className="platform-delivery-list">
@@ -1642,38 +1695,6 @@ function CompletionPage({ currentJob }) {
             </div>
           </section>
 
-          <section className="panel completion-panel editor-efficiency">
-            <div className="summary-title"><Pause size={18} /><span>Posting control</span></div>
-            <strong>{Object.values(holds).filter(Boolean).length} platforms paused</strong>
-            <p>
-              Generated clips stay in the library. Pause a channel or any date
-              — turn it back on whenever you want.
-            </p>
-          </section>
-        </aside>
-      </div>
-
-      <section className="next-step-card">
-        <div>
-          <span className="overline">What happens next</span>
-          <h2>Approve on Review, then use Library</h2>
-          <p>
-            Review is where you approve or reject clips. Library is for browsing,
-            copying posts, and downloading the pack.
-          </p>
-        </div>
-        <div>
-          <button className="primary-button" onClick={() => navigate("/review")}>
-            Open Review <ArrowRight size={17} />
-          </button>
-          <button className="secondary-button" onClick={() => navigate(`/results/${resolvedJob}`)}>
-            Open Library
-          </button>
-          <button className="secondary-button" onClick={() => navigate("/campaign")}>
-            <Plus size={16} /> Create another campaign
-          </button>
-        </div>
-      </section>
     </AppShell>
   );
 }
@@ -1684,16 +1705,22 @@ function ResultsPage({ currentJob }) {
   const resolvedJob = jobId === "latest" ? currentJob : jobId;
   const [board, setBoard] = useState(null);
   const [error, setError] = useState("");
-  const [activePlatform, setActivePlatform] = useState("all");
+  const [activePlatform, setActivePlatform] = useState("videos");
   const [deckPlatform, setDeckPlatform] = useState("");
 
+  const loadBoard = useCallback(
+    () => creatorApi.board().then(setBoard).catch((err) => setError(err.message)), []);
   useEffect(() => {
-    creatorApi.board().then(setBoard).catch((err) => setError(err.message));
-  }, []);
+    loadBoard();
+  }, [loadBoard]);
 
   const items = board?.items || [];
   const platforms = [...new Set(items.map((item) => item.assigned_platform).filter(Boolean))];
-  const visible = activePlatform === "all" ? items : items.filter((item) => item.assigned_platform === activePlatform);
+  const videos = items.filter((item) => item.play_url);
+  const posts = items.filter((item) => !item.play_url);
+  const visible = activePlatform === "videos" ? videos
+    : activePlatform === "posts" ? posts
+      : items.filter((item) => item.assigned_platform === activePlatform);
   const summary = board?.summary || {};
   const decks = board?.campaign_posts || {};
   const deckKeys = Object.keys(decks);
@@ -1703,7 +1730,6 @@ function ResultsPage({ currentJob }) {
     <AppShell flow={false}>
       <PageHeading
         title="Library"
-        description="Browse videos, copy posts, and download the campaign pack."
         aside={
           <div className="heading-actions">
             <button className="secondary-button" onClick={() => navigate("/review")}>
@@ -1731,6 +1757,7 @@ function ResultsPage({ currentJob }) {
         }
       />
       {error && <Notice>{error}</Notice>}
+      <CaptionBanner onDone={loadBoard} />
       <div className="result-kpis">
         <div><Play size={19} /><span>Shorts</span><strong>{board?.video_renders ?? "—"}</strong></div>
         <div><Film size={19} /><span>Posts</span><strong>{summary.total_content_pieces || items.length || "—"}</strong></div>
@@ -1739,8 +1766,9 @@ function ResultsPage({ currentJob }) {
       </div>
       <div className="result-toolbar">
         <div className="platform-tabs">
-          <button className={activePlatform === "all" ? "active" : ""} onClick={() => setActivePlatform("all")}>All <span>{items.length}</span></button>
-          {platforms.map((platform) => <button key={platform} className={activePlatform === platform ? "active" : ""} onClick={() => setActivePlatform(platform)}>{platform.replaceAll("_", " ")} <span>{items.filter((i) => i.assigned_platform === platform).length}</span></button>)}
+          <button className={activePlatform === "videos" ? "active" : ""} onClick={() => setActivePlatform("videos")}>Videos to post <span>{videos.length}</span></button>
+          <button className={activePlatform === "posts" ? "active" : ""} onClick={() => setActivePlatform("posts")}>Text posts <span>{posts.length}</span></button>
+          {platforms.map((platform) => <button key={platform} className={activePlatform === platform ? "active" : ""} onClick={() => setActivePlatform(platform)}>{platformNames[platform] || platform} <span>{items.filter((i) => i.assigned_platform === platform).length}</span></button>)}
         </div>
         <button className="secondary-button" onClick={() => navigate("/campaign")}><Plus size={16} /> New campaign</button>
       </div>
@@ -1753,7 +1781,7 @@ function ResultsPage({ currentJob }) {
             <article className="asset-card" key={item.id || `${item.assigned_platform}-${index}`}>
               <div className="asset-card-top">
                 <div className="asset-meta">
-                  <span>{item.package_label || "Platform cut"}</span>
+                  <span>{platformNames[item.assigned_platform] || item.assigned_platform}</span>
                   <span>{item.scheduled_date || "Queued"}</span>
                 </div>
               </div>
@@ -1761,25 +1789,29 @@ function ResultsPage({ currentJob }) {
                 <div className="asset-video">
                   <video controls preload="metadata" src={apiUrl(item.play_url)} />
                 </div>
-              ) : (
-                <div className="asset-placeholder"><FileText size={28} /><span>{item.assigned_platform?.replaceAll("_", " ")}</span></div>
-              )}
+              ) : null}
               <div className="asset-body">
                 <h3>{item.display_hook || item.hook || "Untitled asset"}</h3>
-                <QualityChips item={item} />
-                {item.transcript_excerpt ? (
-                  <blockquote className="review-excerpt">{item.transcript_excerpt}</blockquote>
-                ) : null}
-                <p className="asset-caption">{item.display_caption || item.summary || "Campaign copy is ready for review."}</p>
-                {item.post_markdown ? <pre className="post-markdown compact">{item.post_markdown}</pre> : null}
-                <p className="asset-copy-hint">
-                  Hook is the opening line. Caption is the body you paste. Copy post takes the full markdown file.
-                </p>
+                {item.play_url ? <CaptionBadge item={item} /> : null}
+                <p className="asset-caption full">{item.display_caption || item.summary || "No text was written for this post."}</p>
                 <div className="asset-copy-row">
-                  <CopyButton text={item.display_hook || item.hook} label="Copy hook" />
+                  <DownloadVideo item={item} />
                   <CopyButton text={item.display_caption || item.summary} label="Copy caption" />
-                  <CopyButton text={itemPostText(item)} label="Copy post" />
+                  <CopyButton text={item.display_hook || item.hook} label="Copy title" />
+                  {item.play_url && item.clip_index ? (
+                    <button type="button" className="ghost-button copy-button" onClick={() => navigate(`/editor/${item.clip_index}`)}>
+                      <Scissors size={14} /> Edit clip
+                    </button>
+                  ) : null}
                 </div>
+                <details className="asset-more">
+                  <summary>More</summary>
+                  <QualityChips item={item} />
+                  {item.transcript_excerpt ? (
+                    <blockquote className="review-excerpt">{item.transcript_excerpt}</blockquote>
+                  ) : null}
+                  {item.post_markdown ? <pre className="post-markdown compact">{item.post_markdown}</pre> : null}
+                </details>
                 <div className="asset-foot">
                   <span className="cal-chip">
                     <BrandIcon platform={item.assigned_platform} size={14} label={item.assigned_platform} />
@@ -1795,14 +1827,10 @@ function ResultsPage({ currentJob }) {
               <section className="panel posts-deck">
                 <div className="section-heading">
                   <div>
-                    <span className="overline">Campaign posts</span>
-                    <h2>Copy the markdown from this run</h2>
+                    <h2>All post text</h2>
                   </div>
                   <CopyButton text={decks[currentDeck]} label="Copy platform posts" />
                 </div>
-                <p className="asset-copy-hint">
-                  Each clip has a hook (first line), a caption (the rest of the post), and a full markdown file you can paste into LinkedIn, X, or YouTube.
-                </p>
                 <div className="platform-tabs posts-deck-tabs">
                   {deckKeys.map((platform) => (
                     <button
@@ -1853,7 +1881,6 @@ function CalendarStudio() {
     <AppShell flow={false}>
       <PageHeading
         title="This month"
-        description="Pause a platform or any date. Resume anytime — nothing is deleted."
         aside={busy ? <LoaderCircle className="spin" size={18} /> : null}
       />
       {error && <Notice>{error}</Notice>}
@@ -1968,13 +1995,11 @@ function WorkspacePage({ accounts, refreshAccounts, accountBusy, setCampaign, ca
     <AppShell flow={false}>
       <PageHeading
         title="Settings"
-        description="Account, branding, and connected channels."
       />
       <BillingPanel durationDays={campaign?.durationDays || 30} />
       <section className="panel campaign-panel" style={{ marginTop: 18 }}>
         <div className="section-heading">
           <div>
-            <span className="overline">Signed in</span>
             <h2>{auth.user?.user_metadata?.full_name || "Creator"}</h2>
           </div>
         </div>
@@ -1991,8 +2016,7 @@ function WorkspacePage({ accounts, refreshAccounts, accountBusy, setCampaign, ca
       <section className="panel campaign-panel" style={{ marginTop: 18 }}>
         <div className="section-heading">
           <div>
-            <span className="overline">Channels</span>
-            <h2>{connected.length} connected</h2>
+            <h2>Channels · {connected.length} connected</h2>
           </div>
           <button className="secondary-button" onClick={refreshAccounts} disabled={accountBusy}>
             <RefreshCw className={accountBusy ? "spin" : ""} size={16} /> Refresh
@@ -2018,8 +2042,7 @@ function WorkspacePage({ accounts, refreshAccounts, accountBusy, setCampaign, ca
       <section className="panel campaign-panel" style={{ marginTop: 18 }}>
         <div className="section-heading">
           <div>
-            <span className="overline">Branding</span>
-            <h2>End screen</h2>
+            <h2>Captions and end screen</h2>
           </div>
           <button className="primary-button compact" onClick={saveBrand} disabled={brandSaving}>
             {brandSaving ? <LoaderCircle className="spin" size={16} /> : null}
@@ -2055,7 +2078,7 @@ function AuthProductPreview() {
   return (
     <div className="auth-preview" aria-hidden="true">
       <div className="auth-preview-card">
-        <div className="auth-preview-live"><Sparkles size={12} /> AI analyzing</div>
+        <div className="auth-preview-live"><Sparkles size={12} /> Analyzing</div>
         <div className="auth-preview-source">
           <Mic size={16} />
           <div>
@@ -2066,7 +2089,7 @@ function AuthProductPreview() {
         <div className="auth-waveform">
           {Array.from({ length: 18 }).map((_, index) => <i key={index} style={{ "--i": index }} />)}
         </div>
-        <em>✨ 18 moments found</em>
+        <em>18 moments found</em>
       </div>
       <div className="auth-preview-arrow">↓</div>
       <div className="auth-preview-outputs">
@@ -2081,7 +2104,6 @@ function AuthProductPreview() {
             <em key={day}>{day}<i /></em>
           ))}
         </div>
-        <p>12 Shorts · 8 Reels · 15 LinkedIn · 20 X · full calendar</p>
       </div>
     </div>
   );
@@ -2096,27 +2118,23 @@ function NextStepGuide({ name, onStay, onSkip }) {
         </button>
         <div className="guide-spark"><BrandMark size={42} /></div>
         <h3 id="guide-title">Hey {name} — here's what to do next</h3>
-        <p>You're on Accounts. Three steps, then you have a month of content.</p>
         <ol className="guide-steps">
           <li className="current">
             <span>1</span>
             <div>
               <strong>Connect a channel</strong>
-              <small>You're here. Optional — skip if you just want to generate.</small>
             </div>
           </li>
           <li>
             <span>2</span>
             <div>
               <strong>Upload one long video</strong>
-              <small>Podcast, interview, or any talk.</small>
             </div>
           </li>
           <li>
             <span>3</span>
             <div>
               <strong>Get a 30-day calendar</strong>
-              <small>Shorts, Reels, LinkedIn, and X — planned for you.</small>
             </div>
           </li>
         </ol>
@@ -2214,14 +2232,6 @@ function AuthScreen() {
         <Logo />
         <div className="auth-copy">
           <h1>One video.<br />A month of content.</h1>
-          <p>
-            Turn a podcast or long-form talk into Shorts, Reels, LinkedIn, and X — with a calendar you control.
-          </p>
-          <div className="auth-benefits">
-            <span><CheckCircle2 /> Multi-platform clips from one source</span>
-            <span><CheckCircle2 /> Calendar you can pause anytime</span>
-            <span><CheckCircle2 /> Nothing publishes until you approve</span>
-          </div>
         </div>
         <AuthProductPreview />
       </div>
@@ -2229,13 +2239,6 @@ function AuthScreen() {
         <form onSubmit={submit}>
           <div className="auth-icon"><BrandMark size={48} /></div>
           <h2>{mode === "signup" ? "Create your workspace" : mode === "reset" ? "Reset your password" : "Welcome back."}</h2>
-          <p>
-            {mode === "signup"
-              ? "A few details, then we’ll show you exactly what to do next."
-              : mode === "reset"
-                ? "We’ll email you a reset link."
-                : "Continue to your studio."}
-          </p>
           {mode === "signin" && googleReady && (
             <>
               <button type="button" className="google-button" disabled={busy} onClick={googleSignIn}>
@@ -2265,11 +2268,23 @@ function CreatorApp() {
   const navigate = useNavigate();
   const location = useLocation();
   const [campaign, setCampaign] = useStoredState("creatoros-campaign", DEFAULT_CAMPAIGN);
+  useEffect(() => {
+    // Captions were switched off by a remembered old form on some computers. Turn
+    // them on once. A choice made after this is kept.
+    try {
+      if (localStorage.getItem("creatoros-captions-on")) return;
+      localStorage.setItem("creatoros-captions-on", "1");
+    } catch {
+      return;
+    }
+    setCampaign((current) => ({ ...current, onScreenCaptionsEnabled: true }));
+  }, [setCampaign]);
   const [plan, setPlan] = useStoredState("creatoros-plan", DEFAULT_PLAN);
   const [currentJob, setCurrentJob] = useStoredState("creatoros-current-job", "");
   const [accounts, setAccounts] = useState([]);
   const [accountBusy, setAccountBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const { begin } = useActiveJob();
 
   const refreshAccounts = useCallback(async () => {
     setAccountBusy(true);
@@ -2319,6 +2334,15 @@ function CreatorApp() {
         audience: campaign.audience,
         tone: campaign.tone,
         show_type: campaign.showType || "auto",
+        highlight_focus: campaign.highlightFocus || "",
+        highlight_avoid: campaign.highlightAvoid || "",
+        video_about: campaign.videoAbout || "",
+        video_speakers: campaign.videoSpeakers || "",
+        known_moments: campaign.knownMoments || "",
+        clip_kinds: campaign.clipKinds || [],
+        clip_length: campaign.clipLength || "any",
+        scan_depth: campaign.scanDepth || "quick",
+        spoken_language: campaign.spokenLanguage || "auto",
         campaign_duration_days: campaign.durationDays,
         campaign_start_date: campaign.startDate,
         logo_path: savedBrand.logo_path || "",
@@ -2343,6 +2367,7 @@ function CreatorApp() {
         brand_context: brandPayload,
       });
       setCurrentJob(result.job_id);
+      begin(result.job_id);
       navigate(`/processing/${result.job_id}`);
     } catch (error) {
       if (error?.status === 402 || /subscribe|subscription|free demo|pay to/i.test(error?.message || "")) {
@@ -2370,11 +2395,13 @@ function CreatorApp() {
     <Routes>
       <Route path="/" element={<HomePage currentJob={currentJob} />} />
       <Route path="/accounts" element={<ConnectPage accounts={accounts} refreshAccounts={refreshAccounts} accountBusy={accountBusy} />} />
-      <Route path="/campaign" element={<CampaignPage campaign={campaign} setCampaign={setCampaign} />} />
-      <Route path="/strategy" element={<StrategyPage campaign={campaign} plan={plan} setPlan={setPlan} onGenerate={generate} generating={generating} />} />
+      <Route path="/campaign" element={<WhenIdle step="campaign"><CampaignPage campaign={campaign} setCampaign={setCampaign} /></WhenIdle>} />
+      <Route path="/strategy" element={<WhenIdle step="strategy"><StrategyPage campaign={campaign} plan={plan} setPlan={setPlan} onGenerate={generate} generating={generating} /></WhenIdle>} />
       <Route path="/processing/:jobId?" element={<ProcessingPage currentJob={currentJob} onComplete={setCurrentJob} plan={plan} setPlan={setPlan} />} />
       <Route path="/complete/:jobId" element={<CompletionPage currentJob={currentJob} />} />
       <Route path="/review" element={<ReviewPage AppShell={AppShell} PageHeading={PageHeading} Notice={Notice} />} />
+      <Route path="/insights" element={<InsightsPage AppShell={AppShell} PageHeading={PageHeading} Notice={Notice} />} />
+      <Route path="/editor/:index?" element={<EditorPage AppShell={AppShell} PageHeading={PageHeading} Notice={Notice} />} />
       <Route path="/transcript" element={<TranscriptPage AppShell={AppShell} PageHeading={PageHeading} Notice={Notice} CopyButton={CopyButton} Field={Field} />} />
       <Route path="/results/:jobId" element={<ResultsPage currentJob={currentJob} />} />
       <Route path="/calendar" element={<CalendarStudio />} />
@@ -2385,5 +2412,5 @@ function CreatorApp() {
 }
 
 export default function App() {
-  return <AuthProvider><CreatorApp /></AuthProvider>;
+  return <AuthProvider><ActiveJobProvider><CreatorApp /></ActiveJobProvider></AuthProvider>;
 }

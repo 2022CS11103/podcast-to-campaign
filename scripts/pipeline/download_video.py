@@ -57,6 +57,10 @@ if __name__ == "__main__":
     _reexec_with_current_ytdlp()
 
 import yt_dlp
+
+if str(Path(__file__).resolve().parent.parent.parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
+from scripts.pipeline import source_hints
 from dotenv import load_dotenv
 
 load_dotenv(PROJECT_ROOT / ".env")
@@ -448,6 +452,7 @@ def download_video_to(url, output_path: Path, start=None, end=None) -> Path:
             f"{format_timecode(end_s) if end_s is not None else 'end'}"
         )
 
+    hints = {}
     thin_keep = None
     tried = []
     last_error = None
@@ -472,6 +477,8 @@ def download_video_to(url, output_path: Path, start=None, end=None) -> Path:
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
+                if output_path.stem == "video":  # the campaign source, not the clip desk
+                    hints = source_hints.collect(ydl, info)
                 if info and info.get("duration"):
                     full = float(info.get("duration"))
                     if partial:
@@ -531,6 +538,11 @@ def download_video_to(url, output_path: Path, start=None, end=None) -> Path:
             raise RuntimeError(f"DOWNLOAD FAILED: {last_error}") from last_error
         raise FileNotFoundError(f"Expected {output_path} after download")
 
+    if hints:
+        try:
+            source_hints.save(output_path, hints, start_s, end_s)
+        except (OSError, TypeError, ValueError) as exc:
+            print(f"YouTube hints not saved: {exc}")
     return output_path
 
 
@@ -555,6 +567,24 @@ def download_video(url, start=None, end=None):
     return output_path
 
 
+def fetch_hints(url, start=None, end=None):
+    """Captions and Most Replayed for a video that is already downloaded."""
+    video = PROJECT_ROOT / "input" / "video.mp4"
+    found = {}
+    for label, auth, clients in list(_auth_attempts())[:2]:
+        opts = {**_base_opts(str(video), clients), **auth, "skip_download": True, "retries": 1, "socket_timeout": 20}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                found = source_hints.collect(ydl, ydl.extract_info(canonical_youtube_url(url), download=False))
+        except Exception as exc:
+            print(f"{label}: no YouTube data ({str(exc)[:160]})")
+            continue
+        if found.get("captions"):
+            break
+    # Saved even when empty, so the same video is not asked about every time.
+    source_hints.save(video, found, parse_timecode(start), parse_timecode(end))
+
+
 def main():
     import argparse
 
@@ -562,7 +592,11 @@ def main():
     parser.add_argument("url", help="Video URL")
     parser.add_argument("--start", default=None, help="Clip start, e.g. 12:00 or 720")
     parser.add_argument("--end", default=None, help="Clip end, e.g. 25:30 or 1530")
+    parser.add_argument("--hints-only", action="store_true", help="Only fetch captions and chapters")
     args = parser.parse_args()
+    if args.hints_only:
+        fetch_hints(args.url, args.start, args.end)
+        return
 
     print("Downloading video...")
     try:

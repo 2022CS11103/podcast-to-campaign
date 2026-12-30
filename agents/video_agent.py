@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 from agents.base_agent import BaseAgent
+from scripts.pipeline import source_hints
 from scripts.pipeline.download_video import local_video_for_url, parse_timecode
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -73,6 +74,16 @@ class VideoAgent(BaseAgent):
             url = str(input_source).strip()
             if local_video_for_url(url, start=start, end=end):
                 self.log("Reusing the existing download for this link + timespan.")
+                if not source_hints.known(PROJECT_ROOT / "input" / "video.mp4"):
+                    extra = [self.python, "scripts/pipeline/download_video.py", url, "--hints-only"]
+                    if start is not None:
+                        extra.extend(["--start", str(start)])
+                    if end is not None:
+                        extra.extend(["--end", str(end)])
+                    try:
+                        _run(extra)
+                    except RuntimeError as exc:
+                        self.log(f"No extra YouTube data: {str(exc)[-200:]}")
             else:
                 args = [
                     self.python,
@@ -104,11 +115,8 @@ class VideoAgent(BaseAgent):
             "video_path",
             str(input_source)
         )
-        if start is not None or end is not None:
-            self.memory.update(
-                "source_timespan",
-                {"start": start, "end": end},
-            )
+        # Written every time, so an old campaign's timespan never lingers.
+        self.memory.update("source_timespan", {"start": start, "end": end})
 
         _run(
             [

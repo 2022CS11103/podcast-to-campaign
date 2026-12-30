@@ -63,7 +63,7 @@ CAPTION = {
     "min_cue_seconds": 0.28,
     "max_cue_seconds": 1.65,
     "hook_hold_seconds": 1.25,
-    "emphasize_max": 4,
+    "emphasize_max": 10,
 }
 
 # Filler tokens the executor may jump-cut out of the dialogue.
@@ -88,11 +88,10 @@ TRIM = {
 QUALITY_RUBRIC = {
     "width": 1080,
     "height": 1920,
-    "min_seconds": 8.0,
-    "max_seconds": 62.0,
+    "min_seconds": 3.0,
+    "max_seconds": 185.0,
     "require_audio": True,
     "min_cues_per_10s": 1.5,
-    "min_shots_when_cutting": 2,
     "max_lead_silence": 1.20,
     "pass_score": 80,
 }

@@ -70,7 +70,35 @@ GEMINI_API_KEY=your_key
 FRONTEND_URL=http://127.0.0.1:8000/app
 ```
 
+Optional extras for the clip effects:
+
+```
+PEXELS_API_KEY=your_key     # stock video cutaways, free key from pexels.com/api
+```
+
+Finished videos and post text are collected in `output/ready_to_post`. With the server closed:
+
+```
+python ready.py          # remake the current clips with captions and refresh that folder
+python ready.py empty    # empty the output folder (asks first)
+```
+
+For background music, put tracks you have the rights to in `assets/music` (see the README there).
+
 You can rotate keys with `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, and so on.
+
+Optional - clip quality and speed:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `WHISPER_MODEL` | `base` | `small` is better for Hinglish or noisy audio, but slower. `tiny.en` is fastest, English only |
+| `GEMINI_CAPTION_MODEL` | highlight model | Gemini model that listens to the finished clips and corrects the caption words |
+| `WHISPER_LANGUAGE` | auto | Force a language, for example `hi` or `en` |
+| `GEMINI_HIGHLIGHT_MODEL` | same as `GEMINI_MODEL` | Use a stronger model only for choosing moments |
+| `WHISPER_COARSE_MODEL` | `tiny.en` | Quick first transcript for English uploads over 40 minutes |
+| `WHISPER_DEVICE` | `cpu` | `cuda` uses an NVIDIA card, if CUDA libraries are installed |
+| `WHISPER_BATCH` | `8` | Audio pieces transcribed together. Lower it if memory runs out |
+| `MAX_SCAN_MINUTES` | `180` | How much of a long source to listen to |
 
 For optional Stripe paywall env vars, see **Stripe subscriptions** below.
 
@@ -204,15 +232,19 @@ Then open the Vite URL (usually `http://127.0.0.1:5173/app/`). For a single URL 
 3. **Content** - paste a URL or upload a file  
 4. Shape counts per platform, then generate  
 5. Watch **creatorOS is thinking**; stop one platform or the whole run if you want fewer posts  
-6. Review the library and **Calendar** - pause a channel or skip a day anytime  
+6. Open **Insights** for the summary, chapters and every moment the AI found, or to make a clip from any part of the video  
+7. Open **Clip editor** to cut words, move the start and end, change framing, or fix a caption, then render that one clip again  
+8. Review the library and **Calendar** - pause a channel or skip a day anytime  
 
 ## Repo map
 
 ```
-api/                 FastAPI, jobs, schedule hold/resume/skip
+api/                 FastAPI, jobs, clip editor, schedule hold/resume/skip
 frontend/            React studio (source + dist)
-scripts/ai/          Director, ranker, narrative packing
-scripts/video/       Executor, reframe, B-roll, quality
+scripts/ai/          Moment finder, ranker, edit director
+assets/              Face model (YuNet, MIT), fonts (Poppins, Caveat Brush, Anton, Archivo Black, Bangers, DM Serif Display, Instrument Serif, OFL)
+scripts/video/       Cuts, framing, captions, rendering, quality check
+tests/               `python -m pytest tests -q` (needs `pip install pytest`)
 scripts/pipeline/    Download, transcribe, highlight scan
 config/              Editing rules and platform specs
 utils/               Calendar, Gemini client, OAuth
@@ -221,9 +253,12 @@ output/              Generated campaigns (gitignored)
 
 ## Honest limits
 
-- Scan is audio-first by default (`VIDEO_ANALYSIS_ENABLED = False`) for speed  
+- Quick speed on an upload over 25 minutes hears at most ten 5-minute slices. A great moment told quietly can be missed. Thorough hears everything  
+- Moments are chosen from words and sound. The picture is only used for framing  
+- Split screen shows both speakers. It does not detect who is talking  
+- You may get fewer videos than planned when a recording has few strong moments  
 - Calendar dates are scheduled **plans**, not a daily auto-poster  
-- Stock B-roll, music beds, and natural-language “make the intro faster” chat are not in this build  
+- Natural-language “make the intro faster” chat is not in this build  
 
 ## License
 

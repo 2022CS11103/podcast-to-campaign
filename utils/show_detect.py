@@ -125,6 +125,8 @@ def detect_show(analysis, rms_hints=None):
 
 def fix_hinglish(text: str) -> str:
     out = text or ""
+    # "5 lack" is a number. "lack of sleep" is not, so only fix it after a digit.
+    out = re.sub(r"(\d)\s+la(?:ck|c)(s?)\b", r"\1 lakh\2", out, flags=re.I)
     for bad, good in HINGLISH_FIXES.items():
         out = re.sub(rf"\b{re.escape(bad)}\b", good, out, flags=re.I)
     return out
@@ -134,4 +136,9 @@ def caption_words(words, show=None):
     show = show or load_resolved()
     if show.get("id") != "interview":
         return list(words)
-    return [fix_hinglish(w) for w in words]
+    fixed = []
+    for i, word in enumerate(words):
+        if i and re.search(r"\d$", str(words[i - 1])):
+            word = re.sub(r"^la(?:ck|c)(s?)(?=\W*$)", r"lakh\1", word, flags=re.I)
+        fixed.append(fix_hinglish(word))
+    return fixed

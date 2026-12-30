@@ -9,12 +9,18 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 WORKER = PROJECT_ROOT / "scripts" / "pipeline" / "whisper_worker.py"
 
+WORKER_LOG = PROJECT_ROOT / "output" / "whisper_worker.log"
+
 _use_gemini = False
+_heard_once = False
 _worker_proc = None
 
 
@@ -23,6 +29,12 @@ def _worker_env():
     env["KMP_DUPLICATE_LIB_OK"] = "TRUE"
     env["PYTHONUNBUFFERED"] = "1"
     env.pop("CT2_FORCE_CPU_ISA", None)
+    if not env.get("WHISPER_LANGUAGE"):
+        from utils.brand_settings import load_brand
+
+        spoken = str(load_brand().get("spoken_language") or "").strip().lower()
+        if len(spoken) == 2:  # "auto" and blanks mean detect it
+            env["WHISPER_LANGUAGE"] = spoken
     return env
 
 
@@ -57,11 +69,15 @@ def _ensure_worker():
         return _worker_proc
     close_worker()
     print("  starting Whisper (one-time model load)...")
+    # Kept on disk: with stderr thrown away, a broken Whisper install looked
+    # like "it just used Gemini" and nobody could see why.
+    WORKER_LOG.parent.mkdir(parents=True, exist_ok=True)
+    log = open(WORKER_LOG, "w", encoding="utf-8", errors="replace")
     _worker_proc = subprocess.Popen(
         [sys.executable, "-u", str(WORKER), "--serve"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=log,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -69,15 +85,36 @@ def _ensure_worker():
         env=_worker_env(),
         bufsize=1,
     )
+    log.close()  # the worker holds its own handle
     return _worker_proc
 
 
-def _whisper_worker(wav: Path, word_timestamps=False):
+def _read_reply(proc, seconds):
+    """One line from the worker, or an error if it goes quiet for too long."""
+    reply = []
+    reader = threading.Thread(target=lambda: reply.append(proc.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    if reader.is_alive():
+        proc.kill()  # also unblocks the reader
+        raise RuntimeError(f"Whisper gave no answer for {seconds / 60:.0f} minutes")
+    return reply[0] if reply else ""
+
+
+def _whisper_worker(wav: Path, word_timestamps=False, model=None):
+    global _heard_once
     proc = _ensure_worker()
+    with wave.open(str(wav), "rb") as src:
+        length = src.getnframes() / max(1, src.getframerate())
+    # The first call may have to download the model.
+    patience = max(180.0, length * 6) + (0 if _heard_once else 900)
+    if not _heard_once:
+        print("  first use of a speech model downloads it once. This can take a few minutes.", flush=True)
     try:
-        proc.stdin.write(json.dumps({"wav": str(wav), "words": bool(word_timestamps)}) + "\n")
+        proc.stdin.write(json.dumps({"wav": str(wav), "words": bool(word_timestamps), "model": model}) + "\n")
         proc.stdin.flush()
-        line = proc.stdout.readline()
+        line = _read_reply(proc, patience)
+        _heard_once = True
     except Exception:
         close_worker()
         raise
@@ -92,13 +129,44 @@ def _whisper_worker(wav: Path, word_timestamps=False):
     return data
 
 
+GEMINI_PIECE_SECONDS = 60
+GEMINI_PARALLEL = 4
+
+
 def _gemini_transcribe(wav: Path, duration: float):
+    """Minute-long pieces, several at once. Timestamps drift on longer audio."""
+    with wave.open(str(wav), "rb") as src:
+        rate, params = src.getframerate(), src.getparams()
+        size = rate * GEMINI_PIECE_SECONDS
+        count = max(1, round(src.getnframes() / size))
+        pieces = []
+        for i in range(count):
+            # The last piece takes whatever remains.
+            frames = src.readframes(size if i < count - 1 else src.getnframes())
+            path = wav.with_name(f"{wav.stem}_g{i}.wav")
+            with wave.open(str(path), "wb") as out:
+                out.setparams(params)
+                out.writeframes(frames)
+            pieces.append((path, i * GEMINI_PIECE_SECONDS, len(frames) / (rate * params.sampwidth * params.nchannels)))
+    try:
+        with ThreadPoolExecutor(max_workers=GEMINI_PARALLEL) as pool:
+            results = list(pool.map(lambda p: _gemini_piece(p[0], p[2]), pieces))
+    finally:
+        for path, _, _ in pieces:
+            path.unlink(missing_ok=True)
+    return [
+        {**row, "start": offset + min(row["start"], length), "end": offset + min(row["end"], length)}
+        for rows, (_, offset, length) in zip(results, pieces) for row in rows
+    ]
+
+
+def _gemini_piece(wav: Path, duration: float):
     from google.genai import types
     from utils.gemini_clients import generate_multimodal
     from utils.cost_tracker import log_gemini_call
 
     prompt = (
-        "Transcribe this English speech. Return ONLY JSON, no markdown:\n"
+        "Transcribe this speech in the language spoken. Return ONLY JSON, no markdown:\n"
         '{"segments":[{"start":0.0,"end":1.2,"text":"..."}]}\n'
         "start and end are seconds from the beginning of this clip."
     )
@@ -133,14 +201,18 @@ def _gemini_transcribe(wav: Path, duration: float):
     return cleaned
 
 
-def transcribe_wav_file(wav: Path, duration: float, word_timestamps=False):
+def transcribe_wav_file(wav: Path, duration: float, word_timestamps=False, model=None):
     """Return [{"start","end","text"}] relative to the clip start."""
     global _use_gemini
     if not _use_gemini:
         try:
-            return _whisper_worker(wav, word_timestamps=word_timestamps)
+            return _whisper_worker(wav, word_timestamps=word_timestamps, model=model)
         except Exception as exc:
-            print(f"  local Whisper failed ({exc}). Switching this job to Gemini audio.")
+            try:
+                detail = WORKER_LOG.read_text(encoding="utf-8", errors="replace").strip()[-800:]
+            except OSError:
+                detail = ""
+            print(f"  local Whisper failed ({exc}). Switching this job to Gemini audio.\n{detail}")
             _use_gemini = True
             close_worker()
     return _gemini_transcribe(wav, duration)

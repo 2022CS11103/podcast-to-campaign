@@ -443,7 +443,7 @@ def status_payload(email: str | None) -> dict:
         "stripe_customer_id": (row.get("stripe_customer_id") or ""),
         "plans": plans(),
         "demo_remaining": demo_remaining,
-        "demo_exhausted": bool(demo_used and not paid),
+        "demo_exhausted": bool(free_demo_gate_enabled() and demo_used and not paid),
         "message": message,
     }
 

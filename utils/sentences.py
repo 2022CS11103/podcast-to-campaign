@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 
 SENTENCE_END = re.compile(r'[.!?…]["\'\u201d\u2019)\]]*$')
+# Openers that lean on the sentence before them. "So", "but", "just" and "like"
+# are deliberately absent: "But here's what nobody tells you" is a hook, and
+# treating it as a fragment used to drag the clip back into the ramble before it.
 CONTINUATION = re.compile(
-    r"^(and|but|so|or|because|which|that|then|also|just|like)\b",
+    r"^(and|or|because|which|that|then|also)\b(?!['\u2019]s)",
     re.I,
 )
 PAUSE_NEW_THOUGHT = 0.55
@@ -25,6 +28,20 @@ CLOSURE_PHRASE = re.compile(
 )
 MIN_ANSWER_SECONDS = 10.0
 MIN_ANSWER_SENTENCES = 2
+
+
+def is_question(text: str) -> bool:
+    """A real question, not a statement that happens to open with "when"/"what".
+
+    "When we started, nobody believed us." must not count, or every story clip
+    gets flagged as an unanswered question.
+    """
+    token = (text or "").strip()
+    if not token:
+        return False
+    if "?" in token:
+        return True
+    return bool(QUESTION_START.match(token)) and not ends_sentence(token)
 
 
 def ends_sentence(text: str) -> bool:
@@ -79,6 +96,67 @@ def flatten_words(segments):
             continue
     rows.sort(key=lambda row: row["start"])
     return rows
+
+
+def sentence_units(segments, max_seconds=16.0, max_gap=1.2):
+    """Rebuild real sentences from word timings.
+
+    Whisper segments are decoder chunks: they stop mid-clause and often hold
+    two sentences. Clip edges chosen on them start or die mid-thought.
+    Segments without word timings pass through unchanged.
+    """
+    units = []
+    bucket = []
+
+    def flush():
+        if bucket:
+            units.append({
+                "start": round(bucket[0]["start"], 2),
+                "end": round(bucket[-1]["end"], 2),
+                "text": " ".join(w["word"] for w in bucket).strip(),
+                "words": [dict(w) for w in bucket],
+            })
+            bucket.clear()
+
+    for seg in segments or []:
+        words = []
+        for word in seg.get("words") or []:
+            token = (word.get("word") or "").strip()
+            try:
+                if token:
+                    words.append({
+                        "word": token,
+                        "start": float(word["start"]),
+                        "end": float(word["end"]),
+                    })
+            except (TypeError, ValueError, KeyError):
+                continue
+        if not words:
+            flush()
+            if (seg.get("text") or "").strip():
+                units.append(dict(seg))
+            continue
+        for word in words:
+            if bucket and word["start"] - bucket[-1]["end"] >= max_gap:
+                flush()
+            bucket.append(word)
+            span = word["end"] - bucket[0]["start"]
+            if ends_sentence(word["word"]) and not _is_abbreviation(word["word"]):
+                flush()
+            elif span >= max_seconds and word["word"].endswith((",", ";", ":")):
+                flush()
+            elif span >= max_seconds * 1.6:
+                flush()
+    flush()
+    units.sort(key=lambda row: row["start"])
+    return units
+
+
+_ABBREVIATIONS = {"mr.", "mrs.", "ms.", "dr.", "vs.", "st.", "e.g.", "i.e.", "etc.", "rs.", "no."}
+
+
+def _is_abbreviation(token: str) -> bool:
+    return (token or "").strip().lower() in _ABBREVIATIONS
 
 
 def text_between(segments, start, end):
@@ -204,7 +282,7 @@ def trim_head_for_fit(start, end, rows, max_seconds, min_seconds):
     for i, row in enumerate(rows):
         if row["start"] < start - 0.1 or row["end"] > end + 0.1:
             continue
-        if "?" in row["text"] or QUESTION_START.match(row["text"]):
+        if is_question(row["text"]):
             q_idx = i
 
     if q_idx is not None:
@@ -252,9 +330,7 @@ def conversation_complete(rows, start, end):
 
     q_time = None
     for row in rows:
-        if start <= row["start"] < end and (
-            "?" in row["text"] or QUESTION_START.match(row["text"])
-        ):
+        if start <= row["start"] < end and is_question(row["text"]):
             q_time = row["end"]
     if q_time is None:
         return True
@@ -415,17 +491,22 @@ def trim_to_max_duration(
     return round(start, 2), round(t1, 2)
 
 
-def apply_to_clip(clip, segments, max_expand=MAX_EXPAND, max_duration=57.0):
+def apply_to_clip(clip, segments, max_expand=MAX_EXPAND, max_duration=57.0, min_duration=12.0):
     """Rewrite a clip so its window and transcript cover whole conversational beats."""
     if not clip:
         return clip
-    start, end = fit_conversation_window(
-        clip.get("start"),
-        clip.get("end"),
-        segments,
-        max_seconds=max_duration,
-        min_seconds=12.0,
-    )
+    start, end = float(clip.get("start") or 0), float(clip.get("end") or 0)
+    # "locked" windows were picked line by line by the moment finder. Only move
+    # them if they break a hard rule: too long, or a question left hanging.
+    locked = clip.get("boundary_locked") and 0 < end - start <= max_duration + 0.5
+    if not locked or ends_on_question(timed_segments(segments), end):
+        start, end = fit_conversation_window(
+            start,
+            end,
+            segments,
+            max_seconds=max_duration,
+            min_seconds=min_duration,
+        )
     clip["start"] = start
     clip["end"] = end
     clip["duration_seconds"] = round(end - start, 2)

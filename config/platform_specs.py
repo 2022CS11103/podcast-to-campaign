@@ -7,6 +7,8 @@ and cost estimator all read from — so duration / mix / pricing
 decisions stay consistent instead of being hardcoded in scripts.
 """
 
+import os
+
 # Platforms that require a rendered vertical video file.
 VIDEO_PLATFORMS = ("youtube_shorts", "instagram_reels", "tiktok")
 
@@ -20,29 +22,29 @@ PLATFORM_SPECS = {
     "youtube_shorts": {
         "label": "YouTube Shorts",
         "format": "vertical_video",
-        "min_seconds": 30,
-        "ideal_seconds": 45,
-        "max_seconds": 60,
+        "min_seconds": 15,
+        "ideal_seconds": 55,
+        "max_seconds": 180,
         "hook_seconds": 3,
-        "why": "Retention drops after ~40s unless the payoff is a tutorial. Hook must land before the 3s replay button.",
+        "why": "Room for the setup, the point and the payoff. The hook still has to land in the first 3 seconds.",
         "posting_cadence_days": 3,
     },
     "instagram_reels": {
         "label": "Instagram Reels",
         "format": "vertical_video",
-        "min_seconds": 15,
-        "ideal_seconds": 30,
-        "max_seconds": 45,
+        "min_seconds": 12,
+        "ideal_seconds": 50,
+        "max_seconds": 180,
         "hook_seconds": 2,
-        "why": "Reels distribution favors 15–30s. Longer only if the clip is a tight educational framework.",
+        "why": "One complete idea. Every second has to earn the next one.",
         "posting_cadence_days": 3,
     },
     "tiktok": {
         "label": "TikTok",
         "format": "vertical_video",
         "min_seconds": 12,
-        "ideal_seconds": 25,
-        "max_seconds": 45,
+        "ideal_seconds": 45,
+        "max_seconds": 180,
         "hook_seconds": 1.5,
         "why": "First 1–2 seconds decide the loop. Prefer a question or bold claim on screen immediately.",
         "posting_cadence_days": 2,
@@ -107,25 +109,50 @@ MAX_UNIQUE_RENDERS = 12
 
 # Transcribe/score the talk in slices. Keep going until we have enough
 # high-score clips for the requested Reels + Shorts count.
-SCAN_WINDOW_SECONDS = 60
+# Long enough for several pieces to be transcribed together.
+SCAN_WINDOW_SECONDS = 240
 # Overlap so a sentence that straddles a chunk edge is not chopped in half.
 SCAN_OVERLAP_SECONDS = 6
-# Absolute safety cap only — scan the full source unless we already hit quota.
-HARD_MAX_SCAN_SECONDS = 3600
+# Safety cap. Long podcasts often save the best story for the second hour.
+HARD_MAX_SCAN_SECONDS = int(os.getenv("MAX_SCAN_MINUTES") or 180) * 60
+
+# The scan is a funnel: map the whole episode in one call, then study only the
+# best windows, most promising first, and stop when the plan is filled.
+# Without captions, a quick scan of anything longer checks slices only.
+SLICES_OVER_SECONDS = 25 * 60
+CANDIDATE_POOL_MIN = 10
+CANDIDATE_POOL_MAX = 24
+CANDIDATE_CONTEXT_SECONDS = 25
+# Uploads longer than this get a quick first transcript when the language is
+# known to be English. The windows that matter are transcribed again properly.
+COARSE_OVER_SECONDS = 40 * 60
+COARSE_MODEL = os.getenv("WHISPER_COARSE_MODEL") or "tiny.en"
+
+# Gemini reads the talk in stretches this long and marks the moments itself.
+# One call covers ~5 minutes, versus one call per minute before.
+MOMENT_BLOCK_SECONDS = 300
+MOMENT_BLOCK_OVERLAP_SECONDS = 45
+MOMENTS_PER_BLOCK = 4
+# Finalists compared side by side in one last call, so a 78 from minute 5 and
+# a 78 from minute 50 actually mean the same thing.
+FINALIST_POOL = 24
+# Stretches read by Gemini at the same time.
+MOMENT_PARALLEL = 4
 
 # Main clip must leave room for the brand end card inside platform limits.
-SHORTS_PLATFORM_MAX_SECONDS = 60
-REELS_PLATFORM_MAX_SECONDS = 45
+# Shorts and Reels both accept up to three minutes.
+SHORTS_PLATFORM_MAX_SECONDS = 180
+REELS_PLATFORM_MAX_SECONDS = 180
 END_SCREEN_BUFFER_SECONDS = 3
 SHORTS_CONTENT_MAX_SECONDS = SHORTS_PLATFORM_MAX_SECONDS - END_SCREEN_BUFFER_SECONDS
 REELS_CONTENT_MAX_SECONDS = REELS_PLATFORM_MAX_SECONDS - END_SCREEN_BUFFER_SECONDS
 # One master render is copied to Shorts + Reels — cap at the Shorts body limit.
+# The hard ceiling. The length actually aimed for is in config/clip_length.py.
 MASTER_CLIP_MAX_SECONDS = SHORTS_CONTENT_MAX_SECONDS
 
 # Picture energy is skipped during scan so Whisper can finish a chunk
 # and score it immediately. Caption/zoom still use the transcript.
 VIDEO_ANALYSIS_ENABLED = False
-CANDIDATES_PER_WINDOW = 1
 
 # A/B: three hook/caption variants per clip. Variant A ships first;
 # B/C are held for tests or used if A underperforms.
@@ -164,6 +191,17 @@ def video_clip_demand(plan: dict) -> int:
     slots, capped — not max(platform).
     """
     return min(video_slot_demand(plan), MAX_UNIQUE_RENDERS) or 0
+
+
+def clips_wanted(plan: dict, quick: bool) -> int:
+    """How many different moments a run looks for.
+
+    Quick: enough to fill the fullest platform, so 4 Reels and 5 Shorts need
+    five, and the same clip may go to both apps. Thorough: a different moment
+    for every slot.
+    """
+    largest = min(largest_video_count(plan), MAX_UNIQUE_RENDERS)
+    return largest if quick else video_clip_demand(plan)
 
 
 def largest_video_count(plan: dict) -> int:

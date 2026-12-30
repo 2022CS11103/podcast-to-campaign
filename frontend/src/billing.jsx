@@ -258,7 +258,6 @@ export function PaywallCard({
     <section className="panel campaign-panel paywall-card">
       <div className="section-heading">
         <div>
-          <span className="overline">Campaign packs</span>
           <h2>{title}</h2>
         </div>
         <Sparkles size={20} />
@@ -298,7 +297,6 @@ function PlanCards({ plans, subscribed, billingEnabled, busy, onSubscribe, durat
               {covered ? <span className="billing-badge ok">Included</span> : null}
             </div>
             <span className="billing-price">{plan.price_label}</span>
-            <p className="billing-blurb">{plan.blurb}</p>
             <ul>
               {(plan.features || []).map((feature) => (
                 <li key={feature}><Check size={14} /> {feature}</li>
@@ -357,7 +355,6 @@ export function BillingPanel({ durationDays = 30 }) {
     <section className="panel campaign-panel billing-panel paywall-card" id="billing">
       <div className="section-heading">
         <div>
-          <span className="overline">Billing & campaign packs</span>
           <h2>
             {!enabled
               ? (billing?.billing_preview ? "Preview packs (optional)" : "Plans by campaign length")
@@ -375,14 +372,12 @@ export function BillingPanel({ durationDays = 30 }) {
           : billing?.demo_remaining === 1
             ? "One free demo is included with this email. After that run, you'll need a paid pack."
             : !enabled
-              ? (billing?.billing_preview
-                ? "Billing is optional while you test. Packs are preview-only — generation stays open. Turn on a real Stripe key later to charge."
-                : "Choose a campaign length that matches your calendar.")
+              ? ""
               : subscribed
                 ? `Status: ${status}. You can generate calendars up to ${maxDays} days — upgrade if you need a longer run.`
                 : `No active pack yet (status: ${status}). Pick the pack that matches your ${durationDays}-day campaign — recommended: ${recommended?.name || "Standard · 30 days"}.`}
       </p>
-      {billing?.message ? (
+      {billing?.message && enabled && !billing.demo_exhausted && billing.demo_remaining !== 1 ? (
         <p className="account-copy">{billing.message}</p>
       ) : null}
       {billingFlag === "success" ? (

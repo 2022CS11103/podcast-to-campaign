@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
+  Captions,
   Check,
+  Download,
   Film,
   LoaderCircle,
+  Scissors,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
@@ -44,19 +48,82 @@ export function QualityChips({ item }) {
   );
 }
 
+export function CaptionBadge({ item }) {
+  if (item?.has_captions == null) return null;
+  return item.has_captions
+    ? <span className="cap-badge on"><Check size={13} /> Captions on video</span>
+    : <span className="cap-badge">No captions</span>;
+}
+
+export function DownloadVideo({ item }) {
+  return item?.play_url ? (
+    <a className="secondary-button" href={apiUrl(item.play_url)} download>
+      <Download size={16} /> Download video
+    </a>
+  ) : null;
+}
+
+/** Says when finished videos lack captions, and adds them without the terminal. */
+export function CaptionBanner({ onDone }) {
+  const [state, setState] = useState(null);
+  const [error, setError] = useState("");
+  const running = Boolean(state?.running);
+
+  useEffect(() => {
+    creatorApi.captions().then(setState).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = setInterval(() => {
+      creatorApi.captions().then((next) => {
+        // Show each finished video as soon as it is ready.
+        if (!next.running || next.done !== state?.done) onDone();
+        setState(next);
+      }).catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [running, state?.done, onDone]);
+
+  const start = () => {
+    setError("");
+    creatorApi.addCaptions().then(setState).catch((err) => setError(err.message));
+  };
+
+  const missing = state?.missing?.length || 0;
+  const unchecked = state?.unchecked?.length || 0;
+  if (!state || (!running && !missing && !unchecked && !state.error && !error)) return null;
+  return (
+    <section className="cap-banner" aria-live="polite">
+      <div>
+        <strong>
+          {running
+            ? state.step === "listen" ? "Listening again to get every word right" : `Making captions: ${state.done} of ${state.planned} videos done`
+            : missing ? `${missing} of ${state.total} videos have no captions` : unchecked ? "Caption words can be made more accurate" : "Captions updated"}
+        </strong>
+        {error || (!running && state.error) ? <p>{error || state.error}</p> : null}
+      </div>
+      {running ? <LoaderCircle className="spin" size={20} /> : missing || unchecked ? (
+        <button type="button" className="primary-button" onClick={start}><Captions size={17} /> {missing ? "Add captions" : "Correct captions"}</button>
+      ) : null}
+    </section>
+  );
+}
+
 export function ReviewPage({ AppShell, PageHeading, Notice }) {
+  const navigate = useNavigate();
   const [board, setBoard] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [filter, setFilter] = useState("needs_review");
   const [platformFilter, setPlatformFilter] = useState("all");
 
-  const loadBoard = () =>
-    creatorApi.board().then(setBoard).catch((err) => setError(err.message));
+  const loadBoard = useCallback(
+    () => creatorApi.board().then(setBoard).catch((err) => setError(err.message)), []);
 
   useEffect(() => {
     loadBoard();
-  }, []);
+  }, [loadBoard]);
 
   const items = board?.items || [];
   const platforms = useMemo(
@@ -124,8 +191,7 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
   return (
     <AppShell flow={false}>
       <PageHeading
-        title="Approve before publish"
-        description={`${pendingCount} waiting · ${pendingVideos} video clips`}
+        title="Review"
         aside={
           <div className="heading-actions">
             <button className="secondary-button" onClick={() => bulk("reject")} disabled={Boolean(busy) || pendingCount === 0}>
@@ -140,6 +206,7 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
         }
       />
       {error ? <Notice>{error}</Notice> : null}
+      <CaptionBanner onDone={loadBoard} />
 
       <div className="result-kpis">
         <div><Sparkles size={19} /><span>Needs approval</span><strong>{pendingCount}</strong></div>
@@ -188,11 +255,6 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
       ) : queue.length === 0 ? (
         <section className="panel empty-state">
           <h2>{filter === "needs_review" ? "Nothing to review" : "No clips here"}</h2>
-          <p>
-            {filter === "needs_review"
-              ? "Generate a campaign, then approve Shorts, Reels, and posts here."
-              : "Try another filter or platform."}
-          </p>
         </section>
       ) : (
         <div className="review-grid">
@@ -289,6 +351,15 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
                   <QualityChips item={item} />
                   {item.transcript_excerpt ? (
                     <blockquote className="review-excerpt">{item.transcript_excerpt}</blockquote>
+                  ) : null}
+                  {item.play_url && item.clip_index ? (
+                    <div className="asset-copy-row">
+                      <CaptionBadge item={item} />
+                      <DownloadVideo item={item} />
+                      <button className="secondary-button" onClick={() => navigate(`/editor/${item.clip_index}`)}>
+                        <Scissors size={16} /> Edit clip
+                      </button>
+                    </div>
                   ) : null}
                   <p className="asset-caption">{item.display_caption || item.summary || item.editor_note}</p>
                 </div>

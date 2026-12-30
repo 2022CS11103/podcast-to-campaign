@@ -112,7 +112,6 @@ export function TranscriptPage({ AppShell, PageHeading, Notice, CopyButton, Fiel
     <AppShell flow={false}>
       <PageHeading
         title="Clip & transcript desk"
-        description="Pull a section from a video, then download or transcribe it."
         aside={
           data?.transcript ? (
             <CopyButton text={data.transcript} label="Copy transcript" />
@@ -124,7 +123,6 @@ export function TranscriptPage({ AppShell, PageHeading, Notice, CopyButton, Fiel
       <section className="panel clip-desk-steps">
         <div className="clip-step">
           <h2>1. Add your video</h2>
-          <p>Paste a YouTube or podcast URL.</p>
           <FieldBox label="Video URL" wide>
             <div className="input-with-icon">
               <Link2 size={18} />
@@ -138,8 +136,7 @@ export function TranscriptPage({ AppShell, PageHeading, Notice, CopyButton, Fiel
         </div>
 
         <div className="clip-step">
-          <h2>2. Choose the section</h2>
-          <p>Optional — leave blank to use the full video.</p>
+          <h2>2. Choose the section <em>Optional</em></h2>
           <div className="form-grid timespan-grid">
             <FieldBox label="Start time">
               <input value={start} onChange={(e) => setStart(e.target.value)} placeholder="0:00" />
@@ -219,7 +216,6 @@ export function TranscriptPage({ AppShell, PageHeading, Notice, CopyButton, Fiel
       ) : !data?.segments?.length && !data?.transcript ? (
         <section className="panel empty-state" style={{ marginTop: 18 }}>
           <h2>No transcript yet</h2>
-          <p>Add a video above to download a clip or generate a transcript.</p>
           <button className="secondary-button" onClick={loadExisting}>Refresh</button>
         </section>
       ) : (

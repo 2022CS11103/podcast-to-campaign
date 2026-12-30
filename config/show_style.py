@@ -33,8 +33,6 @@ HINGLISH_FIXES = {
     "ghanda": "dhanda",
     "danda": "dhanda",
     "crores": "crores",
-    "lack": "lakh",
-    "lacks": "lakhs",
     "lac": "lakh",
     "lacs": "lakhs",
     "samai": "Samay",

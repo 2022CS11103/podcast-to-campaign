@@ -9,8 +9,6 @@ sentence with applause or a gesture can still become a Short.
 
 from __future__ import annotations
 
-import array
-import math
 import subprocess
 import wave
 from pathlib import Path
@@ -38,30 +36,28 @@ def _mean(values):
 
 
 def wav_rms_series(wav_path, abs_start, hop=0.5):
-    path = Path(wav_path)
-    if not path.exists():
-        return []
-    try:
-        with wave.open(str(path), "rb") as wf:
-            sr = wf.getframerate() or 16000
-            nchan = max(1, wf.getnchannels())
-            width = wf.getsampwidth()
-            nframes = wf.getnframes()
-            raw = wf.readframes(nframes)
-    except Exception:
-        return []
-    if width != 2 or not raw:
-        return []
-    samples = array.array("h")
-    samples.frombytes(raw)
-    if nchan > 1:
-        samples = array.array("h", (samples[i] for i in range(0, len(samples), nchan)))
-    hop_n = max(1, int(sr * hop))
+    """Loudness every `hop` seconds. Streams, so a 3-hour file stays small in memory."""
     out = []
-    for i in range(0, len(samples) - hop_n + 1, hop_n):
-        chunk = samples[i:i + hop_n]
-        acc = sum(s * s for s in chunk) / len(chunk)
-        out.append({"t": round(abs_start + i / sr, 2), "rms": math.sqrt(acc)})
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            rate, channels = wf.getframerate() or 16000, max(1, wf.getnchannels())
+            if wf.getsampwidth() != 2:
+                return []
+            size = max(1, int(rate * hop))
+            done = 0
+            while raw := wf.readframes(size * 1500):
+                data = np.frombuffer(raw, dtype=np.int16)[::channels].astype(np.float32)
+                rows = len(data) // size
+                if not rows:
+                    break
+                levels = np.sqrt(np.mean(np.square(data[: rows * size].reshape(rows, size)), axis=1))
+                out.extend(
+                    {"t": round(abs_start + (done + i) * size / rate, 2), "rms": round(float(v), 2)}
+                    for i, v in enumerate(levels)
+                )
+                done += rows
+    except (OSError, EOFError, wave.Error):
+        return out
     return out
 
 
@@ -136,10 +132,16 @@ def merge_audio(samples, rms_series):
 
 
 def score_span(samples, start, end):
-    """0–100 visual / audio energy for a candidate window, plus why."""
+    """0–100 visual / audio energy for a candidate window, plus why.
+
+    visual_score is None when no picture was sampled. It used to come out as
+    100 (every frame tied at zero motion), which let weak clips skip the
+    quality floor.
+    """
+    watched = any((s.get("motion") or 0) or (s.get("scene") or 0) for s in samples or [])
     empty = {
-        "visual_score": 50.0,
-        "audio_energy": 50.0,
+        "visual_score": None,
+        "audio_energy": None,
         "visual_signals": {},
         "highlight_reason": "words",
     }
@@ -176,9 +178,14 @@ def score_span(samples, start, end):
         + 0.20 * _percentile_rank(rmses, hook_rms)
     )
 
-    scene_cuts = scene_mean > (np.percentile(scenes, 75) if scenes else 0.15)
-    loud = rms_peak > (np.percentile(rmses, 80) if rmses else 0)
-    moving = motion_mean > (np.percentile(motions, 70) if motions else 0)
+    # Compare peaks with peaks: a window is "loud" if it spikes well above the
+    # talk's normal speaking level, not merely above the median half-second.
+    speech = [v for v in rmses if v > 0]
+    typical = float(np.percentile(speech, 60)) if speech else 0.0
+
+    scene_cuts = watched and scene_mean > (np.percentile(scenes, 75) if scenes else 0.15)
+    loud = typical > 0 and rms_peak > typical * 1.9
+    moving = watched and motion_mean > (np.percentile(motions, 70) if motions else 0)
     faced = face_mean > 0.02
 
     signals = {
@@ -190,9 +197,11 @@ def score_span(samples, start, end):
         "rms_peak": round(rms_peak, 1),
         "face_mean": round(face_mean, 4),
     }
+    if not watched:
+        visual = None
     reason = highlight_reason(None, audio, visual, signals)
     return {
-        "visual_score": round(float(visual), 1),
+        "visual_score": None if visual is None else round(float(visual), 1),
         "audio_energy": round(float(audio), 1),
         "visual_signals": signals,
         "highlight_reason": reason,
@@ -233,8 +242,12 @@ def fuse_editor_score(word_score, audio_energy=None, visual_score=None, enabled=
     room is reacting. If energy is hot, do not let Gemini veto the cut.
     """
     w = float(word_score or 0)
-    if not enabled or (audio_energy is None and visual_score is None):
+    if audio_energy is None and visual_score is None:
         return round(w, 1)
+    if not enabled or visual_score is None:
+        # Audio only: delivery nudges the score, the words still decide.
+        a = 50.0 if audio_energy is None else float(audio_energy)
+        return round(min(100.0, max(0.0, w + (a - 50.0) * 0.10)), 1)
     a = 50.0 if audio_energy is None else float(audio_energy)
     v = 50.0 if visual_score is None else float(visual_score)
     mixed = WORD_WEIGHT * w + AUDIO_WEIGHT * a + VISUAL_WEIGHT * v

@@ -31,9 +31,10 @@ from api.schemas import (
     ClipDeskRequest,
 )
 from api.job_manager import job_manager
-from api.pipeline_runner import start_worker, enqueue_job
+from api.pipeline_runner import start_worker, enqueue_job, _package
 import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent))
+from api.clip_editor import caption_state, router as clip_editor_router
 from scripts.ai.quick_recommend import recommend
 from scripts.ai.ab_engine import (
     record_performance as save_performance,
@@ -110,6 +111,7 @@ except ImportError:
         raise RuntimeError("YouTube upload needs google-auth-oauthlib in the project venv.")
 
 app = FastAPI(title="CreatorOS API")
+app.include_router(clip_editor_router)
 
 # Lovable (browser) + ngrok: wildcard origin cannot be used with credentials.
 app.add_middleware(
@@ -437,7 +439,8 @@ def _play_url(path_str):
     if not p.exists() or not p.is_file():
         return None
     if p.parent.name in MEDIA_FOLDERS:
-        return f"/media/{p.parent.name}/{p.name}"
+        # Versioned, or a re-edited clip keeps playing from the browser cache.
+        return f"/media/{p.parent.name}/{p.name}?v={int(p.stat().st_mtime)}"
     return None
 
 
@@ -529,8 +532,8 @@ def _media_fallback(folder: str, filename: str):
 
 def _decorate_board_items(raw_items):
     """
-    Same talk moment can fill Shorts and Reels. The board must still
-    look like different posts: rotate A/B/C copy and label the package.
+    Same talk moment can fill Shorts and Reels. Each post has its own copy, and
+    the text shown is always the variant that gets published and downloaded.
     """
     platforms_by_chunk = {}
     for item in raw_items:
@@ -540,7 +543,7 @@ def _decorate_board_items(raw_items):
         if plat not in platforms_by_chunk[cid]:
             platforms_by_chunk[cid].append(plat)
 
-    variant_cursor = {}
+    captions = caption_state()
     seen_on_platform = {}
     items = []
     for item in raw_items:
@@ -548,9 +551,8 @@ def _decorate_board_items(raw_items):
         cid = item.get("chunk_id")
         plat = item.get("assigned_platform")
         variants = item.get("variants") or []
-        n = variant_cursor.get(cid, 0)
-        variant_cursor[cid] = n + 1
-        chosen = variants[min(n, max(len(variants) - 1, 0))] if variants else {}
+        wanted = item.get("active_variant") or "A"
+        chosen = next((v for v in variants if v.get("id") == wanted), variants[0] if variants else {})
         also_on = [p for p in platforms_by_chunk.get(cid, []) if p != plat]
         here_key = (plat, cid)
         reused_here = seen_on_platform.get(here_key, 0) > 0
@@ -562,6 +564,7 @@ def _decorate_board_items(raw_items):
         else:
             package_label = "distinct opening"
         row["play_url"] = _item_play_url(item)
+        row["has_captions"] = captions.get(item.get("clip_index")) if row["play_url"] else None
         row["display_hook"] = chosen.get("hook") or item.get("hook")
         row["display_caption"] = chosen.get("caption") or item.get("summary")
         row["post_markdown"] = _read_post_markdown(item)
@@ -1040,13 +1043,21 @@ def get_status(job_id: str):
     ui = describe_step(job["step"], job["status"])
     scan_progress = None
     progress_file = PROJECT_ROOT / "output" / "scan_progress.json"
-    if job["status"] in ("running", "stopping") and progress_file.exists():
+    if job["step"] == "transcript" and job["status"] in ("running", "stopping") and progress_file.exists():
         try:
             with open(progress_file, "r", encoding="utf-8") as f:
-                json.load(f)
-            scan_progress = {"label": ui["step_label"]}
+                live = json.load(f)
+            scan_progress = {
+                key: live.get(key)
+                for key in ("scanned_seconds", "max_scan_seconds", "source_seconds", "found", "strong", "needed")
+            }
+            scan_progress["label"] = live.get("label") or ui["step_label"]
         except (OSError, ValueError):
             scan_progress = None
+    if scan_progress and scan_progress.get("max_scan_seconds"):
+        # Listening is the longest step, so let the bar move while it happens.
+        heard = min(1.0, (scan_progress.get("scanned_seconds") or 0) / scan_progress["max_scan_seconds"])
+        ui["progress_percent"] = int(round((1 + heard) / 9 * 100))
 
     return StatusResponse(
         job_id=job["job_id"],
@@ -1066,6 +1077,19 @@ def get_status(job_id: str):
         stop_mode=job.get("stop_mode"),
         scan_progress=scan_progress,
     )
+
+
+@app.get("/jobs/active")
+def active_job():
+    """The campaign being made right now, so any page or tab can show it."""
+    job = job_manager.active_job()
+    if job is None:
+        return {"job_id": None}
+    now = get_status(job["job_id"])
+    return {
+        "job_id": now.job_id, "status": now.status,
+        "step_index": now.step_index, "progress_percent": now.progress_percent,
+    }
 
 
 @app.get("/jobs")
@@ -1446,6 +1470,11 @@ def download_campaign(job_id: str):
     zip_path = job["result"].get("campaign_zip")
     if not zip_path or not Path(zip_path).exists():
         raise HTTPException(status_code=404, detail="Campaign zip not found")
+
+    # The package was zipped before any manual edits, so refresh it if needed.
+    edits = PROJECT_ROOT / "output" / "clip_edits.json"
+    if edits.exists() and edits.stat().st_mtime > Path(zip_path).stat().st_mtime and not job_manager.active_job():
+        zip_path = _package(job_id)
 
     return FileResponse(
         zip_path,

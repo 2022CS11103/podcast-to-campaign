@@ -70,7 +70,10 @@ def heuristic_score(text: str) -> float:
     return score
 
 
-def build_candidates(segments):
+def build_candidates(segments, length=None):
+    shortest = length.shortest if length else CANDIDATE_MIN_SECONDS
+    longest = length.longest if length else CANDIDATE_MAX_SECONDS
+    targets = (shortest + 3, length.ideal) if length else CANDIDATE_TARGET_SECONDS
     n = len(segments)
     raw = []
 
@@ -96,7 +99,7 @@ def build_candidates(segments):
             parts.append(segments[j]["text"])
             end = segments[j]["end"]
             duration = round(end - start, 2)
-            if duration < CANDIDATE_MIN_SECONDS:
+            if duration < shortest:
                 continue
             nxt = segments[j + 1] if j + 1 < n else None
             closed = ends_sentence(segments[j].get("text") or "")
@@ -105,20 +108,20 @@ def build_candidates(segments):
                 closed = gap >= 0.55
             if not closed:
                 if nxt is None:
-                    closed = duration >= CANDIDATE_MIN_SECONDS
+                    closed = duration >= shortest
                 else:
                     continue
 
             text = " ".join(parts).strip()
             word_count = len(text.split())
 
-            for target in CANDIDATE_TARGET_SECONDS:
+            for target in targets:
                 if target in hit_targets:
                     continue
                 # Snap: emit once we reach / pass the target on a sentence end.
                 if duration >= target - 3:
                     hit_targets.add(target)
-                    if duration > CANDIDATE_MAX_SECONDS:
+                    if duration > longest:
                         continue
                     raw.append({
                         "start": start,
@@ -131,7 +134,7 @@ def build_candidates(segments):
                         "fits_platforms": platforms_for_duration(duration),
                     })
 
-            if duration > CANDIDATE_MAX_SECONDS:
+            if duration > longest:
                 break
 
     return raw
