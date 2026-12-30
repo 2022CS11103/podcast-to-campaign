@@ -2,19 +2,18 @@
 
 **One video. A month of content.**
 
-creatorOS is an AI content operating system. Upload one podcast, interview, or long-form video, and it plans, edits, and schedules a multi-platform campaign - Shorts, Reels, LinkedIn posts, and X - with a 30-day calendar you control.
-
-Create once. Repurpose everywhere.
+Give creatorOS one podcast, interview or long talk. It finds the best moments, edits them into vertical videos with captions, writes the posts for each platform and plans a month of content.
 
 ## What it does
 
-1. **Ingest** a YouTube/podcast URL or a local video upload  
-2. **Find** the moments worth posting (hook, payoff, skip the ramble)  
-3. **Edit** vertical cuts: stitch, speaker-follow 9:16, captions, jump-cuts  
-4. **Write** platform-specific copy (not copy-paste)  
-5. **Plan** a month of posts you can pause, skip, or stop per platform  
+1. **Takes** a YouTube or podcast URL, or a video upload
+2. **Finds** the moments worth posting and says why it picked each one
+3. **Edits** them into 9:16 clips: removes pauses, follows or splits the speakers, adds zooms, number cards, a hand-drawn board and sounds
+4. **Captions** them word by word, with Hindi in English letters. Key words get a font and colour that fit the topic
+5. **Writes** separate copy for Shorts, Reels, LinkedIn and X
+6. **Plans** a calendar where you can pause or skip any post
 
-The calendar is a **plan**. Nothing publishes until you approve it. YouTube upload exists; Instagram, LinkedIn, and X can be connected for later publishing.
+Nothing is published until you approve it. YouTube upload works. Instagram, LinkedIn and X can be connected for later publishing.
 
 ## Stack
 
@@ -33,7 +32,7 @@ Do these steps in order the first time. After that, jump to [Start it again](#st
 ### 0. What you need installed
 
 - Python 3.10 or newer  
-- Node.js 18 or newer  
+- Node.js 18 or newer, only if you change the interface  
 - [FFmpeg](https://ffmpeg.org/) on your PATH (`ffmpeg -version` should work)
 
 ### 1. Open the project
@@ -43,7 +42,6 @@ git clone https://github.com/2022CS11103/podcast-to-campaign.git
 cd podcast-to-campaign
 ```
 
-If you already have the folder, just `cd` into it (for example `C:\Users\hp\Downloads\creator-os`).
 
 ### 2. Create a virtualenv and install Python packages
 
@@ -68,6 +66,7 @@ In the **repo root** (same folder as `api/`), create `.env`. Do not commit this 
 ```
 GEMINI_API_KEY=your_key
 FRONTEND_URL=http://127.0.0.1:8000/app
+BILLING_FREE_DEMO=false     # without this, each email can make one campaign only
 ```
 
 Optional extras for the clip effects:
@@ -114,9 +113,9 @@ Optional - Instagram / LinkedIn / X connect, plus `OAUTH_TOKEN_ENCRYPTION_KEY`.
 
 Studio login works with email/password with no extra setup. Google sign-in needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the frontend env, then a frontend rebuild.
 
-### 4. Build the studio UI
+### 4. Build the interface (optional)
 
-FastAPI serves the built files in `frontend/dist`. You must build at least once:
+The built interface is already in `frontend/dist`, so you can skip this step. Build it again after changing anything in `frontend/src`:
 
 ```powershell
 cd frontend
@@ -131,14 +130,14 @@ From the **repo root**, with the venv still active:
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
-python -m uvicorn api.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn api.main:app --port 8000
 ```
 
 macOS/Linux:
 
 ```bash
 export PYTHONIOENCODING=utf-8
-python -m uvicorn api.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn api.main:app --port 8000
 ```
 
 Leave this terminal running. Do **not** use `--reload` for this pipeline; restart the process after Python changes.
@@ -165,7 +164,7 @@ After the first setup, each session is only:
 cd podcast-to-campaign
 .\.venv\Scripts\activate
 $env:PYTHONIOENCODING = "utf-8"
-python -m uvicorn api.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn api.main:app --port 8000
 ```
 
 Then open **http://127.0.0.1:8000/app/** again.
@@ -231,7 +230,7 @@ Then open the Vite URL (usually `http://127.0.0.1:5173/app/`). For a single URL 
 2. Connect channels (optional) or skip  
 3. **Content** - paste a URL or upload a file  
 4. Shape counts per platform, then generate  
-5. Watch **creatorOS is thinking**; stop one platform or the whole run if you want fewer posts  
+5. Follow the progress on the Processing page. It stays reachable from **Content** until the campaign is done  
 6. Open **Insights** for the summary, chapters and every moment the AI found, or to make a clip from any part of the video  
 7. Open **Clip editor** to cut words, move the start and end, change framing, or fix a caption, then render that one clip again  
 8. Review the library and **Calendar** - pause a channel or skip a day anytime  
@@ -251,6 +250,23 @@ utils/               Calendar, Gemini client, OAuth
 output/              Generated campaigns (gitignored)
 ```
 
+## Reviewing the code
+
+Start here, in this order:
+
+1. `api/pipeline_runner.py` runs a campaign from start to finish
+2. `scripts/pipeline/scan_highlights.py` and `scripts/ai/moment_finder.py` find the moments
+3. `scripts/ai/edit_director.py` asks Gemini for an edit plan and checks every value it returns
+4. `scripts/video/edit_executor.py` renders the clip. `captions.py`, `effects.py` and `reframe.py` beside it do the parts
+5. `api/clip_editor.py` and `frontend/src/editor.jsx` are the manual editor
+
+The tests need no API key and take a few seconds:
+
+```
+pip install pytest
+python -m pytest tests -q
+```
+
 ## Honest limits
 
 - Quick speed on an upload over 25 minutes hears at most ten 5-minute slices. A great moment told quietly can be missed. Thorough hears everything  
@@ -258,7 +274,13 @@ output/              Generated campaigns (gitignored)
 - Split screen shows both speakers. It does not detect who is talking  
 - You may get fewer videos than planned when a recording has few strong moments  
 - Calendar dates are scheduled **plans**, not a daily auto-poster  
-- Natural-language “make the intro faster” chat is not in this build  
+- Natural-language “make the intro faster” chat is not in this build
+- Caption words can still be wrong. Correct them in the Clip editor
+- YouTube sometimes gives only a 360p file, and the clips look soft then. Upload the original file for the best quality
+
+**Before putting this on the internet:** it is built for one person on their own computer. All campaigns share one `output/` folder, one campaign runs at a time, and the server does not verify who is signed in. Anyone who can reach the address can use it and spend your Gemini quota.
+
+**What leaves your computer:** transcript text, and the audio of the chosen clips, go to Gemini. If the local speech model fails, more of the audio is sent to Gemini instead. Search words go to Pexels only when a key is set.
 
 ## License
 

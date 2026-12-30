@@ -6,6 +6,8 @@ data/
 
 # Billing state (local entitlement store)
 memory/subscriptions.json
+# Emails of people who used the free demo
+memory/free_demos.json
 
 # Generated outputs
 output/
