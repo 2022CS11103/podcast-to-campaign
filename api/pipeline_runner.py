@@ -64,6 +64,12 @@ def _public_error(exc: Exception) -> str:
             "YouTube download hit a Windows file error while saving the video. "
             "Try Again once. If it keeps failing, use Upload video with the MP4 instead."
         )
+    if "Traceback (most recent call last)" in text:
+        # The full trace is already in the server window. People need the reason.
+        reason = [line.strip() for line in text.splitlines() if line.strip()][-1]
+        if "unexpected keyword argument" in reason or "ImportError" in reason or "AttributeError" in reason:
+            return f"Some app files are from different versions. Copy all files of the latest update again. ({reason[:300]})"
+        return f"{reason[:400]} (full details are in the server window)"
     return text
 
 INTERMEDIATE_DIRS = [

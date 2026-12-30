@@ -233,6 +233,7 @@ def review_reasons(clip: dict) -> list:
             "emotion": "emotional peak",
             "curiosity": "curiosity gap",
             "shareability": "highly shareable line",
+            "completeness": "complete thought",
         }
         for key, value in ranked[:2]:
             if value >= 6 and key in dim_map:
@@ -346,6 +347,8 @@ def main():
             items.append({
                 "id": f"clip_{item_counter}",
                 "chunk_id": clip.get("chunk_id"),
+                "clip_index": clips.index(clip) + 1,
+                "chapter": clip.get("chapter") or "",
                 "video_file": str(source_video) if is_video else None,
                 "platform_video_file": platform_video_path,
                 "hook": clip.get("hook", ""),
@@ -394,7 +397,7 @@ def main():
         "campaign_start_date": today.strftime("%Y-%m-%d"),
         "requested_plan": plan,
         "total_requested": sum(int(p.get("count", 0)) for p in plan.values()),
-        "video_renders": unique_renders,
+        "video_renders": min(unique_renders, len(clips)),
         "video_slots": video_needed,
         "total_allocated": len(items),
         "items": sorted(items, key=lambda x: x["scheduled_date"]),

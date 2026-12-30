@@ -503,7 +503,7 @@ def concat_with_fade(clip: Path, end_card: Path, dest: Path, clip_dur: float, ha
             "-map", "[v]", "-map", "[a]",
         ]
     command.extend([
-        "-preset", "ultrafast", "-crf", "23",
+        "-preset", "veryfast", "-crf", "19",
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "160k",
         "-movflags", "+faststart",

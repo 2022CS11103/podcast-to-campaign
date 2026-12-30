@@ -7,8 +7,14 @@ from google import genai
 
 load_dotenv()
 
-MODEL = "gemini-3.1-flash-lite"
+MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite"
+# Picking moments is the one judgement call worth a stronger model. Falls back
+# to MODEL when unset.
+HIGHLIGHT_MODEL = os.getenv("GEMINI_HIGHLIGHT_MODEL") or MODEL
 MAX_ATTEMPTS = 6
+TIMEOUT_SECONDS = 120
+# A request that timed out twice will not work on the sixth try either.
+MAX_TIMEOUTS = 2
 
 # Collect all available keys (GEMINI_API_KEY_1, _2, _3, ...)
 _keys = []
@@ -37,13 +43,19 @@ def get_client():
     """Returns a fresh client using the next key in rotation."""
     with _key_lock:
         key = next(_key_cycle)
-    return genai.Client(api_key=key)
+    # Without a limit, one lost connection left the whole campaign waiting forever.
+    return genai.Client(api_key=key, http_options={"timeout": TIMEOUT_SECONDS * 1000})
+
+
+def _timed_out(exc):
+    text = f"{type(exc).__name__} {exc}".lower()
+    return "timeout" in text or "timed out" in text
 
 
 def _retryable(exc):
     msg = str(exc).lower()
     code = getattr(exc, "status_code", None)
-    if code in (429, 500, 503, 504):
+    if code in (429, 500, 503, 504) or _timed_out(exc):
         return True
     return any(
         token in msg
@@ -55,15 +67,22 @@ def _retryable(exc):
     )
 
 
-def generate_content(prompt: str):
+def generate_content(prompt: str, model: str = None, json_mode: bool = False, temperature: float = None):
     """Call Gemini, rotating keys and backing off on 503/429."""
+    config = {}
+    if json_mode:
+        config["response_mime_type"] = "application/json"
+    if temperature is not None:
+        config["temperature"] = temperature
     last = None
+    timeouts = 0
     for attempt in range(MAX_ATTEMPTS):
         client = get_client()
         try:
             response = client.models.generate_content(
-                model=MODEL,
+                model=model or MODEL,
                 contents=prompt,
+                config=config or None,
             )
             text = getattr(response, "text", None)
             if text:
@@ -71,7 +90,8 @@ def generate_content(prompt: str):
             last = RuntimeError("Empty Gemini response")
         except Exception as exc:
             last = exc
-            if not _retryable(exc) or attempt == MAX_ATTEMPTS - 1:
+            timeouts += _timed_out(exc)
+            if not _retryable(exc) or attempt == MAX_ATTEMPTS - 1 or timeouts >= MAX_TIMEOUTS:
                 raise
             wait = min(2 ** attempt, 16)
             print(
@@ -85,6 +105,7 @@ def generate_content(prompt: str):
 def generate_multimodal(contents):
     """Gemini call that can include audio bytes, with the same retry policy."""
     last = None
+    timeouts = 0
     for attempt in range(MAX_ATTEMPTS):
         client = get_client()
         try:
@@ -98,7 +119,8 @@ def generate_multimodal(contents):
             last = RuntimeError("Empty Gemini response")
         except Exception as exc:
             last = exc
-            if not _retryable(exc) or attempt == MAX_ATTEMPTS - 1:
+            timeouts += _timed_out(exc)
+            if not _retryable(exc) or attempt == MAX_ATTEMPTS - 1 or timeouts >= MAX_TIMEOUTS:
                 raise
             wait = min(2 ** attempt, 16)
             print(

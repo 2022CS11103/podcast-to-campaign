@@ -19,7 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
-from config.platform_specs import MASTER_CLIP_MAX_SECONDS
+from config.clip_length import clip_length
 from config.editing_style import (
     CAPTION,
     MIN_SHOT_SECONDS,
@@ -140,7 +140,7 @@ def clip_segments(clip, segments):
     return rows
 
 
-def timed_transcript(rows, limit=1800):
+def timed_transcript(rows, limit=5000):
     lines = [f"[{row['start']:.1f}-{row['end']:.1f}] {row['text']}" for row in rows]
     out = "\n".join(lines)
     return out[:limit] if out else "(no transcript for this window)"
@@ -223,7 +223,8 @@ def _clamp_trim(plan, clip, rows, segments=None):
         head = min(max(0.0, t0 - start), budget)
         t0 = start + head
         t1 = end - max(0.0, budget - head)
-    floor = min(TRIM["min_seconds"], span)
+    length = clip_length()
+    floor = min(length.shortest, span)
     if t1 - t0 < floor:
         t1 = min(end + 12.0, t0 + floor)
         if t1 - t0 < floor:
@@ -233,12 +234,12 @@ def _clamp_trim(plan, clip, rows, segments=None):
     show = load_resolved()
     if show.get("id") == "interview":
         t0, t1 = fit_conversation_window(
-            t0, t1, pool, max_seconds=MASTER_CLIP_MAX_SECONDS, min_seconds=TRIM["min_seconds"]
+            t0, t1, pool, max_seconds=length.longest, min_seconds=length.shortest
         )
     else:
         t0, t1 = snap_window(t0, t1, pool)
         t0, t1 = trim_to_max_duration(
-            t0, t1, pool, max_seconds=MASTER_CLIP_MAX_SECONDS, min_seconds=TRIM["min_seconds"]
+            t0, t1, pool, max_seconds=length.longest, min_seconds=length.shortest
         )
     if show.get("keep_reactions"):
         extra = float((clip.get("visual_signals") or {}).get("reaction_seconds") or 0)
@@ -390,7 +391,7 @@ def _clamp_plan(plan, clip, rows, segments=None):
             hook_line,
             payoff_at=payoff,
             hook_first=False,
-            min_keep=TRIM["min_seconds"],
+            min_keep=clip_length().shortest,
         )
         if packed:
             shot_order = packed
@@ -437,9 +438,9 @@ def direct_clip(clip, segments=None):
     prompt = DIRECTOR_PROMPT.format(
         rules=rules_text(),
         show_rules=show.get("rules") or "",
-        min_keep=int(TRIM["min_seconds"]),
+        min_keep=int(clip_length().shortest),
         max_trim_pct=int(TRIM["max_fraction"] * 100),
-        max_clip_seconds=int(MASTER_CLIP_MAX_SECONDS),
+        max_clip_seconds=int(clip_length().longest),
         punch_lo=pace_hint["punch_ins"][0],
         punch_hi=pace_hint["punch_ins"][1],
         zoom_lo=pace_hint["zoom"][0],
@@ -469,6 +470,15 @@ def direct_clip(clip, segments=None):
     return _clamp_plan(fallback_plan(clip, rows), clip, rows, segments)
 
 
+def _clips_have_words(clips, transcript_file):
+    """The scan already times words. Asking Whisper again would duplicate lines."""
+    try:
+        segments = (json.loads(transcript_file.read_text(encoding="utf-8")) or {}).get("segments") or []
+    except (OSError, ValueError):
+        return False
+    return all(any(r["words"] for r in clip_segments(clip, segments)) for clip in clips)
+
+
 def main():
     clips_file = PROJECT_ROOT / "output" / "clips.json"
     if not clips_file.exists():
@@ -489,7 +499,7 @@ def main():
         video = Path(video)
         if not video.is_absolute():
             video = PROJECT_ROOT / video
-        if video.exists() and clips:
+        if video.exists() and clips and not _clips_have_words(clips, transcript_file):
             from scripts.pipeline.transcribe_backend import fill_words_for_clips
             print("   word timings for ranked cuts only...")
             fill_words_for_clips(video, clips, transcript_file)

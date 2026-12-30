@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Check,
   Film,
   LoaderCircle,
+  Scissors,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
@@ -45,6 +47,7 @@ export function QualityChips({ item }) {
 }
 
 export function ReviewPage({ AppShell, PageHeading, Notice }) {
+  const navigate = useNavigate();
   const [board, setBoard] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
@@ -289,6 +292,11 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
                   <QualityChips item={item} />
                   {item.transcript_excerpt ? (
                     <blockquote className="review-excerpt">{item.transcript_excerpt}</blockquote>
+                  ) : null}
+                  {item.play_url && item.clip_index ? (
+                    <button className="secondary-button" onClick={() => navigate(`/editor/${item.clip_index}`)}>
+                      <Scissors size={16} /> Edit clip
+                    </button>
                   ) : null}
                   <p className="asset-caption">{item.display_caption || item.summary || item.editor_note}</p>
                 </div>

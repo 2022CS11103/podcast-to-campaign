@@ -5,7 +5,7 @@ class TranscriptAgent(BaseAgent):
 
     def run(self):
 
-        self.log("Scan talk in slices until enough strong clips — skip the rest.")
+        self.log("Transcribing the talk and marking the moments worth clipping.")
 
         self.run_script("scripts/pipeline/scan_highlights.py")
 

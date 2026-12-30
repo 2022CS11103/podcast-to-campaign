@@ -57,17 +57,28 @@ export const SHOW_TYPES = [
   {
     id: "auto",
     label: "Auto-detect",
+    detail: "Not sure? The AI works it out.",
   },
   {
     id: "comedy",
-    label: "Comedy / panel show",
-    detail: "Punchlines, speaker energy, and 1–2s of audience laughter after the joke.",
+    label: "Comedy / Gaming",
+    detail: "Goes to the loudest reactions and laughs first.",
   },
   {
     id: "interview",
-    label: "Insight interview",
-    detail: "Bold statements first, then context. Keywords like money, crores, mistake, secret.",
+    label: "Podcast / Talk",
+    detail: "Skips the intro and checks the middle and the ending first.",
   },
+];
+
+export const CLIP_KINDS = [
+  ["stories", "Personal stories"],
+  ["opinions", "Strong opinions"],
+  ["tips", "Practical tips"],
+  ["facts", "Surprising facts"],
+  ["funny", "Funny moments"],
+  ["emotional", "Emotional moments"],
+  ["debate", "Disagreements"],
 ];
 
 export const DEFAULT_CAMPAIGN = {
@@ -87,6 +98,15 @@ export const DEFAULT_CAMPAIGN = {
   audience: "Agency client audiences",
   tone: "Professional",
   showType: "auto",
+  highlightFocus: "",
+  highlightAvoid: "",
+  videoAbout: "",
+  videoSpeakers: "",
+  knownMoments: "",
+  clipKinds: [],
+  clipLength: "any",
+  scanDepth: "quick",
+  spokenLanguage: "auto",
   durationDays: 30,
   startDate: new Date().toISOString().slice(0, 10),
 };
@@ -97,14 +117,14 @@ export const DEFAULT_PLAN = {
     count: 5,
     interval_days: 3,
     purpose: "Build reach",
-    suggested: "15–45 sec",
+    suggested: "Up to 3 min",
   },
   youtube_shorts: {
     enabled: true,
     count: 5,
     interval_days: 4,
     purpose: "Grow subscribers",
-    suggested: "30–60 sec",
+    suggested: "Up to 3 min",
   },
   linkedin: {
     enabled: true,

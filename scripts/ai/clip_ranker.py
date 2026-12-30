@@ -8,16 +8,18 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
 from utils.content_plan import load_plan
-from utils.sentences import apply_to_clip, trim_to_max_duration
+from utils.sentences import apply_to_clip
 from utils.show_detect import keyword_hits
+from config.clip_length import clip_length
 from config.show_style import load_resolved
+from utils.brand_settings import load_brand
 from config.platform_specs import (
+    QUICK_TARGET,
     video_clip_demand,
     duration_fit,
     VIDEO_PLATFORMS,
     MIN_OVERALL_SCORE,
     USABLE_SCORE_FLOOR,
-    MASTER_CLIP_MAX_SECONDS,
 )
 
 
@@ -86,26 +88,27 @@ def virality_breakdown(clip):
 
 
 def ranking_score(clip):
+    """overall_score, with small nudges for platform length and show type.
+
+    overall_score already blends the rubric, delivery and the side-by-side
+    comparison, so nothing here is allowed to outvote it. Keyword hits used to
+    add up to 25%, which ranked any mention of money above a better story.
     """
-    Blend Gemini overall_score with platform fit, then bias toward the
-    show type: laughs for comedy, insight keywords for interviews.
-    """
-    breakdown = virality_breakdown(clip)
-    clip["virality"] = breakdown
-    score = breakdown["total"]
-    show = load_resolved()
+    clip["virality"] = virality_breakdown(clip)
+    score = float(clip.get("overall_score") or 0)
+    duration = float(clip.get("duration_seconds") or (clip.get("end", 0) - clip.get("start", 0)))
+    length = clip_length()
+    score += 4.0 * max(0.0, 1.0 - abs(duration - length.ideal) / length.ideal)
+    if duration < length.finished:
+        score -= 15.0
     signals = clip.get("visual_signals") or {}
-    if show.get("id") == "comedy":
+    if load_resolved().get("id") == "comedy":
         if signals.get("laughter") or float(signals.get("reaction_seconds") or 0) >= 0.8:
-            score *= 1.22
-        if clip.get("highlight_reason") == "audience reaction":
-            score *= 1.08
+            score += 10.0
     else:
-        hits = keyword_hits(clip.get("text") or "")
-        if hits:
-            score *= 1.0 + min(0.25, hits * 0.05)
-        if (clip.get("hook") or "").strip():
-            score *= 1.04
+        score += min(3.0, keyword_hits(clip.get("text") or ""))
+    if clip.get("is_promo"):
+        score -= 40.0
     return score
 
 
@@ -117,6 +120,8 @@ def get_top_k():
     """
     plan = load_plan(required=True)
     video_needed = video_clip_demand(plan)
+    if load_brand().get("scan_depth") != "thorough":
+        video_needed = min(video_needed, QUICK_TARGET)
     if video_needed <= 0:
         total = 0
         for config in plan.values():
@@ -129,56 +134,47 @@ def get_top_k():
     return video_needed
 
 
-def _energy(clip):
-    a = clip.get("audio_energy")
-    v = clip.get("visual_score")
-    if a is None and v is None:
-        return 0.0
-    a = 50.0 if a is None else float(a)
-    v = 50.0 if v is None else float(v)
-    return 0.55 * a + 0.45 * v
+def _said_the_same(a, b):
+    """Two clips making one point, even from different parts of the talk."""
+    stop = {"the", "a", "an", "and", "to", "of", "in", "is", "it", "that", "you", "i", "was",
+            "for", "on", "we", "they", "this", "so", "but", "with", "my", "your", "be", "are"}
+
+    def bag(clip):
+        words = {w.strip(".,!?\"'").lower() for w in (clip.get("text") or "").split()}
+        return {w for w in words if len(w) > 2 and w not in stop}
+
+    x, y = bag(a), bag(b)
+    return bool(x and y) and len(x & y) / min(len(x), len(y)) >= 0.62
 
 
 def pick_clips(ranked, needed):
-    """Take the best moments with distinct start times. Overlap OK; exact dupes not."""
+    """The best distinct moments above the quality floor, best first.
+
+    Fewer good clips beats a full quota of weak ones: the router leaves the
+    extra slots empty. At least one clip always ships so a run is never blank.
+    """
     if not ranked:
         return []
-    usable = [
-        c for c in ranked
-        if float(c.get("overall_score") or 0) >= USABLE_SCORE_FLOOR
-        or _energy(c) >= 72
-    ]
     chosen = []
-    seen = set()
-    for clip in (usable or ranked) + ranked:
-        key = (clip.get("chunk_id"), round(float(clip.get("start") or 0), 1))
-        if key in seen:
-            continue
-        seen.add(key)
-        chosen.append(clip)
+    ids = {c.get("chunk_id") for c in ranked}
+    for clip in ranked:
         if len(chosen) >= max(1, needed):
             break
-    print(
-        f"Ranker: {len(usable)} usable / {len(ranked)} scored, "
-        f"picked {len(chosen)} distinct windows (asked {needed})."
-    )
+        if float(clip.get("overall_score") or 0) < USABLE_SCORE_FLOOR or clip.get("is_promo"):
+            continue
+        twin = clip.get("duplicate_of")
+        if twin in ids and any(c.get("chunk_id") == twin for c in chosen):
+            continue
+        if _too_similar(clip, chosen, 0.2) or any(_said_the_same(clip, c) for c in chosen):
+            continue
+        chosen.append(clip)
+    if not chosen:
+        chosen = [ranked[0]]
+    print(f"Ranker: {len(ranked)} scored, picked {len(chosen)} (asked {needed}).")
     return chosen
 
 
-def _source_duration_seconds():
-    meta = PROJECT_ROOT / "output" / "metadata.json"
-    if not meta.exists():
-        return None
-    try:
-        data = json.loads(meta.read_text(encoding="utf-8"))
-        return float((data.get("format") or {}).get("duration") or 0) or None
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        return None
-
-
 def clip_is_complete(c):
-    if c.get("conversation_complete") is True:
-        return True
     if c.get("ends_on_question"):
         return False
     if c.get("conversation_complete") is False:
@@ -189,95 +185,6 @@ def clip_is_complete(c):
     if completeness is not None and completeness < 5:
         return False
     return True
-
-
-def clip_sort_key(c):
-    complete = clip_is_complete(c)
-    mid = bool(c.get("starts_mid_thought"))
-    score = float(c.get("overall_score") or 0)
-    return (complete, not mid, score)
-
-
-def fill_clip_slots(clips, needed):
-    """Prefer complete conversational clips, but always fill the render quota."""
-    ordered = sorted(clips, key=clip_sort_key, reverse=True)
-    out = []
-    seen = set()
-    for clip in ordered:
-        key = clip.get("chunk_id")
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(clip)
-        if len(out) >= max(1, needed):
-            break
-    return out
-
-
-def expand_with_alternate_windows(clips, needed, source_duration=None, segments=None):
-    """Fill remaining demand with shifted windows snapped to sentence edges."""
-    if not clips or len(clips) >= needed:
-        return list(clips[:needed]) if clips else []
-
-    out = [dict(c) for c in clips]
-    seen_starts = {round(float(c.get("start") or 0), 1) for c in out}
-    try:
-        next_id = max(int(c.get("chunk_id") or 0) for c in out) + 1000
-    except (TypeError, ValueError):
-        next_id = 1000
-
-    offsets = (5.0, -5.0, 9.0, -9.0, 14.0, -14.0, 20.0, -20.0, 7.0, -7.0, 11.0, -11.0)
-    guard = 0
-    while len(out) < needed and guard < needed * len(offsets) * max(1, len(clips)):
-        guard += 1
-        base = clips[(guard - 1) % len(clips)]
-        shift = offsets[(guard - 1) % len(offsets)]
-        start = float(base.get("start") or 0) + shift
-        end = float(base.get("end") or 0) + shift
-        if start < 0:
-            end -= start
-            start = 0.0
-        if source_duration and end > source_duration:
-            delta = end - source_duration
-            start = max(0.0, start - delta)
-            end = source_duration
-        variant = dict(base)
-        variant["chunk_id"] = next_id
-        next_id += 1
-        variant["start"] = round(start, 2)
-        variant["end"] = round(end, 2)
-        if segments:
-            apply_to_clip(variant, segments, max_duration=MASTER_CLIP_MAX_SECONDS)
-            start = float(variant.get("start") or 0)
-            end = float(variant.get("end") or 0)
-        duration = end - start
-        if duration < 12:
-            continue
-        if variant.get("starts_mid_thought"):
-            continue
-        key = round(start, 1)
-        if key in seen_starts:
-            continue
-        if any(abs(key - s) < 2.0 for s in seen_starts):
-            continue
-        if _too_similar(variant, out):
-            continue
-        seen_starts.add(key)
-        variant["duration_seconds"] = round(duration, 2)
-        variant["alternate_window"] = True
-        variant["variant_of"] = base.get("chunk_id")
-        reason = (base.get("highlight_reason") or "highlight").strip()
-        variant["highlight_reason"] = f"{reason} (alternate window)"
-        out.append(variant)
-
-    if len(out) < needed:
-        print(
-            f"⚠️  Only {len(out)} distinct windows available for {needed} slots "
-            "(source too short to shift further)."
-        )
-    else:
-        print(f"Expanded to {len(out)} distinct windows (overlap allowed, no exact copies).")
-    return out
 
 
 def main():
@@ -299,42 +206,26 @@ def main():
         with open(transcript_file, "r", encoding="utf-8") as f:
             segments = (json.load(f) or {}).get("segments") or []
 
-    ranked_all = sorted(
-        data["results"],
-        key=ranking_score,
-        reverse=True
-    )
-    for clip in ranked_all:
-        apply_to_clip(clip, segments, max_duration=MASTER_CLIP_MAX_SECONDS)
+    results = data["results"]
+    length = clip_length()
+    for clip in results:
+        apply_to_clip(clip, segments, max_duration=length.longest, min_duration=length.shortest)
 
-    diverse = remove_time_overlap(ranked_all)
-    complete = [
-        c for c in diverse
-        if not c.get("starts_mid_thought") and clip_is_complete(c)
-    ]
-    if complete:
-        diverse = complete + [
-            c for c in diverse
-            if c.get("starts_mid_thought") or not clip_is_complete(c)
-        ]
-    strong = [c for c in diverse if float(c.get("overall_score") or 0) >= MIN_OVERALL_SCORE]
-    print(f"Scan quality: {len(strong)} clips >= {MIN_OVERALL_SCORE} (early-stop bar).")
+    def order(clip):
+        # Unfinished thoughts lose ground, but a great one can still beat a
+        # complete clip nobody would watch.
+        penalty = (0 if clip_is_complete(clip) else 12) + (8 if clip.get("starts_mid_thought") else 0)
+        return ranking_score(clip) - penalty
 
-    # Prefer diverse moments first, then overlapping analysis hits, then
-    # synthesize shifted windows so we never ship identical Shorts.
-    top_clips = pick_clips(diverse, top_k)
+    ranked_all = sorted(results, key=order, reverse=True)
+    top_clips = pick_clips(ranked_all, top_k)
+    strong = [c for c in top_clips if float(c.get("overall_score") or 0) >= MIN_OVERALL_SCORE]
+    print(f"{len(strong)} of {len(top_clips)} picks score >= {MIN_OVERALL_SCORE}.")
     if len(top_clips) < top_k:
-        top_clips = pick_clips(ranked_all, top_k)
-    for clip in top_clips:
-        apply_to_clip(clip, segments, max_duration=MASTER_CLIP_MAX_SECONDS)
-    top_clips = fill_clip_slots(top_clips, top_k)
-    if len(top_clips) < top_k:
-        top_clips = expand_with_alternate_windows(
-            top_clips, top_k, source_duration=_source_duration_seconds(), segments=segments
+        print(
+            f"Only {len(top_clips)} moments cleared the quality bar for {top_k} slots. "
+            "Leaving the rest empty instead of filling them with weak clips."
         )
-        for clip in top_clips:
-            apply_to_clip(clip, segments, max_duration=MASTER_CLIP_MAX_SECONDS)
-        top_clips = fill_clip_slots(top_clips, top_k)
     complete_n = sum(1 for c in top_clips if clip_is_complete(c))
     print(f"Selected {len(top_clips)} render(s) ({complete_n} conversation-complete).")
 
@@ -345,6 +236,7 @@ def main():
 
     output = {
         "total_selected": len(top_clips),
+        "requested": top_k,
         "clips": top_clips
     }
 

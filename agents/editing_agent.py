@@ -13,7 +13,7 @@ class EditingAgent(BaseAgent):
 
     def run(self):
 
-        self.log("Starting producer edit (stitch, reframe, captions, B-roll)...")
+        self.log("Editing clips (cuts, framing, captions)...")
 
         video_path = self.memory.get("video_path")
         if video_path is None:
@@ -37,12 +37,12 @@ class EditingAgent(BaseAgent):
         if quality:
             self.memory.update("edit_quality", quality)
             self.log(
-                f"Edit agent completed ({len(shorts)} mosaic cuts, "
+                f"Edit agent completed ({len(shorts)} cuts, "
                 f"rubric {quality['average_score']}/100, "
                 f"{quality['passed']} clean / {quality['failed']} flagged)."
             )
         else:
-            self.log(f"Edit agent completed ({len(shorts)} mosaic cuts).")
+            self.log(f"Edit agent completed ({len(shorts)} cuts).")
 
         return "output/final_shorts"
 

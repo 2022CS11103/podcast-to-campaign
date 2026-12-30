@@ -31,7 +31,7 @@ Every cut answers one question: why should someone stop scrolling here?
   - `medium`: cut silences over 0.40s
   - `hold`: cut silences over 0.85s
 - Never cut inside a word. Jump cuts only between sentences, never mid-clause.
-- A pause inside a sentence is a breath, not a cut.
+- A pause inside a sentence is a breath. Shorten it only when it is long and silent.
 - Keep the cut rhythm inside the pace band. Too few cuts feels like a raw
   export; too many feels like a glitch.
   - `fast`: 14–34 cuts per minute
@@ -79,8 +79,7 @@ Comedy / panel (India's Got Latent, roast, live audience):
 
 Insight interview (Raj Shamani, business podcast):
 - Rank bold claims, numbers, mistakes, and secrets — not crowd noise.
-- If the strongest sentence is later in the window, play it first, then rewind
-  into the context.
+- Open on the strongest sentence and play in order. Never replay a line.
 - Fix Hinglish and Indian numbering in captions (lakhs, crores, dhanda).
 
 ## 7. Duration by platform
@@ -89,11 +88,14 @@ Duration comes from `config/platform_specs.py` and is not negotiable.
 
 | Platform | min | ideal | max |
 |---|---|---|---|
-| YouTube Shorts | 30s | 45s | 60s |
-| Instagram Reels | 15s | 30s | 45s |
-| TikTok | 12s | 25s | 45s |
+| YouTube Shorts | 15s | 55s | 180s |
+| Instagram Reels | 12s | 50s | 180s |
+| TikTok | 12s | 45s | 180s |
 
-Tighten a window by at most 20% to honour rules 2 and 6, and never below 12s.
+Podcasts and talks: at least 40 finished seconds, around 60 is ideal. A point
+without its reason or example is not a clip.
+
+Tighten a window by at most 20% to honour rules 2 and 6, and never below the minimum given for this clip.
 
 ## 8. Picture and sound
 
@@ -106,7 +108,7 @@ Tighten a window by at most 20% to honour rules 2 and 6, and never below 12s.
 A Short is a story, not a 30-second extract.
 
 - Shape every cut as hook → context → statement → payoff.
-- If the strongest line is later in the window, play it first, then rewind.
+- If the strongest line is later in the window, start there.
 - Drop rambling middle sentences. Stitch the keepers even when they are not contiguous.
 - Jump-cut filler words (`um`, `uh`) and dead air. Never cut inside a word.
 - Micro-fade (about 70ms) between stitched beats so the join is a cut, not a glitch.

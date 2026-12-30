@@ -9,13 +9,8 @@ yt-dlp[default]
 google-api-python-client
 google-auth-oauthlib
 cryptography
-faster-whisper
-opencv-python
+faster-whisper>=1.1
+opencv-python>=4.8
+numpy
 pillow
 stripe
-
-# NEW
-openai-whisper
-ffmpeg-python
-moviepy
-pydub

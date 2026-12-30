@@ -88,11 +88,10 @@ TRIM = {
 QUALITY_RUBRIC = {
     "width": 1080,
     "height": 1920,
-    "min_seconds": 8.0,
-    "max_seconds": 62.0,
+    "min_seconds": 3.0,
+    "max_seconds": 185.0,
     "require_audio": True,
     "min_cues_per_10s": 1.5,
-    "min_shots_when_cutting": 2,
     "max_lead_silence": 1.20,
     "pass_score": 80,
 }

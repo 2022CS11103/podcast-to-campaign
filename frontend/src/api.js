@@ -137,6 +137,15 @@ export const creatorApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  clips: () => apiFetch("/editor/clips"),
+  insights: () => apiFetch("/editor/insights"),
+  createClip: (payload) => apiFetch("/editor/clips", { method: "POST", body: JSON.stringify(payload) }),
+  clip: (index) => apiFetch(`/editor/clips/${index}`),
+  previewClip: (index, recipe, signal) =>
+    apiFetch(`/editor/clips/${index}/preview`, { method: "POST", body: JSON.stringify(recipe), signal }),
+  renderClip: (index, recipe) =>
+    apiFetch(`/editor/clips/${index}/render`, { method: "POST", body: JSON.stringify(recipe) }),
+  renderStatus: (index) => apiFetch(`/editor/clips/${index}/render`),
   billingStatus: () => apiFetch("/billing/status"),
   createCheckout: (payload = {}) =>
     apiFetch("/billing/checkout", {

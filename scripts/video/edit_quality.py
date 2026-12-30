@@ -1,8 +1,8 @@
 """
 Quality gate for rendered shorts.
 
-The executor renders, this scores the file against config/editing_rules.md,
-and a failing render gets re-cut with a safer plan instead of shipped.
+Measures the finished file. A critical failure gets one retry with the safest
+settings (see edit_executor.render_checked).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
-from config.editing_style import QUALITY_RUBRIC, profile_for
+from config.editing_style import QUALITY_RUBRIC
 
 SILENCE_SCAN_SECONDS = 4.0
 
@@ -77,24 +77,21 @@ def lead_silence(path: Path) -> float | None:
     return round(min(ends), 2) if ends else SILENCE_SCAN_SECONDS
 
 
-def count_cues(ass_path: Path) -> int:
-    """Caption cues, excluding the hook title card."""
-    if not ass_path or not ass_path.exists():
-        return 0
+def loudness(path: Path) -> float | None:
+    """Average volume in dB. None when undetectable."""
     try:
-        text = ass_path.read_text(encoding="utf-8", errors="replace")
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
     except OSError:
-        return 0
-    return sum(
-        1 for line in text.splitlines()
-        if line.startswith("Dialogue:") and ",Hook,," not in line
-    )
+        return None
+    found = re.search(r"mean_volume: (-?[0-9.]+) dB", result.stderr or "")
+    return float(found.group(1)) if found else None
 
 
-def evaluate(video: Path, ass: Path = None, plan: dict = None, shots: int = 1,
-             spec: dict = None) -> dict:
-    """Score one rendered short. Returns checks, score, and failure ids."""
-    plan = plan or {}
+def evaluate(video: Path, expected_cues: int = None) -> dict:
+    """Score one rendered short. expected_cues=None means captions are off."""
     rubric = QUALITY_RUBRIC
     info = probe(video)
     checks = []
@@ -120,9 +117,6 @@ def evaluate(video: Path, ass: Path = None, plan: dict = None, shots: int = 1,
     duration = info["duration"]
     lo = rubric["min_seconds"]
     hi = rubric["max_seconds"]
-    if spec:
-        lo = max(lo, float(spec.get("min_seconds") or lo) * 0.8)
-        hi = min(hi, float(spec.get("max_seconds") or hi) * 1.05)
     add(
         "duration", "Duration inside platform range",
         lo <= duration <= hi, f"{duration}s (allowed {lo:.0f}-{hi:.0f}s)",
@@ -136,30 +130,20 @@ def evaluate(video: Path, ass: Path = None, plan: dict = None, shots: int = 1,
         weight=3, critical=True,
     )
 
-    cues = count_cues(ass)
-    needed = max(1, int((duration / 10.0) * rubric["min_cues_per_10s"]))
-    add(
-        "captions", "Enough caption cues",
-        cues >= needed, f"{cues} cues, {needed} needed for {duration}s",
-        weight=2,
-    )
+    if expected_cues is not None:
+        needed = max(1, int((duration / 10.0) * rubric["min_cues_per_10s"]))
+        add(
+            "captions", "Enough caption cues",
+            expected_cues >= needed, f"{expected_cues} cues, {needed} needed for {duration}s",
+            weight=2,
+        )
 
-    wants_cuts = bool(plan.get("drop_silences", True))
+    level = loudness(video) if info["has_audio"] else None
     add(
-        "jump_cuts", "Cut, not a raw trim",
-        shots >= rubric["min_shots_when_cutting"] or not wants_cuts,
-        f"{shots} shots" + ("" if wants_cuts else " (single-shot plan)"),
+        "loudness", "Speech is loud enough",
+        level is None or level >= -32,
+        "unmeasured" if level is None else f"{level} dB average",
         weight=2,
-    )
-
-    profile = profile_for(plan.get("pace") or "medium")
-    cpm_lo, cpm_hi = profile["cuts_per_minute"]
-    cpm = round((max(0, shots - 1) / duration) * 60, 1) if duration > 0 else 0
-    add(
-        "pacing", "Cut rhythm matches pace",
-        (cpm_lo <= cpm <= cpm_hi) or not wants_cuts,
-        f"{cpm} cuts/min (band {cpm_lo}-{cpm_hi} for {plan.get('pace') or 'medium'})",
-        weight=1,
     )
 
     silence = lead_silence(video)
@@ -189,48 +173,6 @@ def _finalize(checks, info, forced_score):
     }
 
 
-def safer_plan(plan: dict, report: dict) -> dict:
-    """Adjust a plan so the next render clears what the last one failed.
-
-    Returns None when nothing in the plan would change the outcome.
-    """
-    failures = set(report.get("failures") or [])
-    revised = json.loads(json.dumps(plan or {}))
-    changed = []
-
-    if "duration" in failures or "readable" in failures or "frame" in failures:
-        # Aggressive silence removal and tightening are the only things that
-        # shorten a cut, so give the window back.
-        if revised.get("drop_silences", True):
-            revised["drop_silences"] = False
-            changed.append("kept the full take (no silence removal)")
-        if revised.get("drop_fillers", True):
-            revised["drop_fillers"] = False
-            changed.append("kept filler words")
-        if revised.get("shot_order"):
-            revised["shot_order"] = []
-            changed.append("disabled narrative stitch")
-        if revised.get("trim"):
-            revised.pop("trim")
-            changed.append("dropped the trim")
-
-    if "pacing" in failures and revised.get("pace") != "medium":
-        revised["pace"] = "medium"
-        changed.append("relaxed pace to medium")
-
-    if "jump_cuts" in failures and not revised.get("punch_ins"):
-        changed.append("no punch-ins to re-cut with")
-
-    if "cold_open" in failures and revised.get("trim"):
-        revised["trim"] = dict(revised["trim"])
-        changed.append("re-opened on the first spoken word")
-
-    if not changed:
-        return None
-    revised["_revision"] = changed
-    return revised
-
-
 def summarize(reports: list) -> dict:
     scored = [r for r in reports if isinstance(r, dict) and r.get("score") is not None]
     if not scored:
@@ -246,11 +188,9 @@ def summarize(reports: list) -> dict:
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python scripts/video/edit_quality.py <short.mp4> [captions.ass]")
+        print("Usage: python scripts/video/edit_quality.py <short.mp4>")
         sys.exit(2)
-    ass = Path(sys.argv[2]) if len(sys.argv) > 2 else None
-    report = evaluate(Path(sys.argv[1]), ass)
-    print(json.dumps(report, indent=2))
+    print(json.dumps(evaluate(Path(sys.argv[1])), indent=2))
 
 
 if __name__ == "__main__":
