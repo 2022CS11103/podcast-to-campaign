@@ -70,6 +70,21 @@ GEMINI_API_KEY=your_key
 FRONTEND_URL=http://127.0.0.1:8000/app
 ```
 
+Optional extras for the clip effects:
+
+```
+PEXELS_API_KEY=your_key     # stock video cutaways, free key from pexels.com/api
+```
+
+Finished videos and post text are collected in `output/ready_to_post`. With the server closed:
+
+```
+python ready.py          # remake the current clips with captions and refresh that folder
+python ready.py empty    # empty the output folder (asks first)
+```
+
+For background music, put tracks you have the rights to in `assets/music` (see the README there).
+
 You can rotate keys with `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, and so on.
 
 Optional - clip quality and speed:
@@ -77,6 +92,7 @@ Optional - clip quality and speed:
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `WHISPER_MODEL` | `base` | `small` is better for Hinglish or noisy audio, but slower. `tiny.en` is fastest, English only |
+| `GEMINI_CAPTION_MODEL` | highlight model | Gemini model that listens to the finished clips and corrects the caption words |
 | `WHISPER_LANGUAGE` | auto | Force a language, for example `hi` or `en` |
 | `GEMINI_HIGHLIGHT_MODEL` | same as `GEMINI_MODEL` | Use a stronger model only for choosing moments |
 | `WHISPER_COARSE_MODEL` | `tiny.en` | Quick first transcript for English uploads over 40 minutes |
@@ -226,7 +242,7 @@ Then open the Vite URL (usually `http://127.0.0.1:5173/app/`). For a single URL 
 api/                 FastAPI, jobs, clip editor, schedule hold/resume/skip
 frontend/            React studio (source + dist)
 scripts/ai/          Moment finder, ranker, edit director
-assets/              Face model (YuNet, MIT) and caption font (Poppins, OFL)
+assets/              Face model (YuNet, MIT), fonts (Poppins, Caveat Brush, Anton, Archivo Black, Bangers, DM Serif Display, Instrument Serif, OFL)
 scripts/video/       Cuts, framing, captions, rendering, quality check
 tests/               `python -m pytest tests -q` (needs `pip install pytest`)
 scripts/pipeline/    Download, transcribe, highlight scan
@@ -242,7 +258,7 @@ output/              Generated campaigns (gitignored)
 - Split screen shows both speakers. It does not detect who is talking  
 - You may get fewer videos than planned when a recording has few strong moments  
 - Calendar dates are scheduled **plans**, not a daily auto-poster  
-- Stock B-roll, music beds, and natural-language “make the intro faster” chat are not in this build  
+- Natural-language “make the intro faster” chat is not in this build  
 
 ## License
 

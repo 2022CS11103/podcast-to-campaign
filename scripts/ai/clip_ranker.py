@@ -14,8 +14,7 @@ from config.clip_length import clip_length
 from config.show_style import load_resolved
 from utils.brand_settings import load_brand
 from config.platform_specs import (
-    QUICK_TARGET,
-    video_clip_demand,
+    clips_wanted,
     duration_fit,
     VIDEO_PLATFORMS,
     MIN_OVERALL_SCORE,
@@ -114,14 +113,11 @@ def ranking_score(clip):
 
 def get_top_k():
     """
-    Unique renders = Shorts + Reels + TikTok slots, capped.
-    Router then assigns distinct moments round-robin so platforms
-    do not all open with the same file.
+    Unique renders, see clips_wanted. The router gives each platform a
+    different clip first and shares clips between platforms only after that.
     """
     plan = load_plan(required=True)
-    video_needed = video_clip_demand(plan)
-    if load_brand().get("scan_depth") != "thorough":
-        video_needed = min(video_needed, QUICK_TARGET)
+    video_needed = clips_wanted(plan, quick=load_brand().get("scan_depth") != "thorough")
     if video_needed <= 0:
         total = 0
         for config in plan.values():
@@ -224,7 +220,7 @@ def main():
     if len(top_clips) < top_k:
         print(
             f"Only {len(top_clips)} moments cleared the quality bar for {top_k} slots. "
-            "Leaving the rest empty instead of filling them with weak clips."
+            "The same clip can still go to more than one platform, but no weak clip is added."
         )
     complete_n = sum(1 for c in top_clips if clip_is_complete(c))
     print(f"Selected {len(top_clips)} render(s) ({complete_n} conversation-complete).")

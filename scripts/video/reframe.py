@@ -251,6 +251,22 @@ def _even(value):
     return max(2, int(value) // 2 * 2)
 
 
+def settle_filter(offset, fps, zoom, seconds):
+    """Ease from `zoom` to 1.0 over `seconds`. `offset` is the clip time this piece starts at.
+
+    perspective moves by fractions of a pixel, so the slow end does not shiver
+    the way a frame-by-frame rescale does.
+    """
+    p = f"min(1,({offset:.4f}+on/{fps:.5f})/{seconds})"
+    # Half the share of the frame that is cropped away, per side.
+    m = f"(0.5-0.5/(1+{zoom - 1:.3f}*pow(1-{p},3)))"
+    left, right, top, bottom = f"W*{m}", f"W*(1-{m})", f"H*{m}", f"H*(1-{m})"
+    points = [left, top, right, top, left, bottom, right, bottom]
+    names = ["x0", "y0", "x1", "y1", "x2", "y2", "x3", "y3"]
+    args = ":".join(f"{n}='{v}'" for n, v in zip(names, points))
+    return f"perspective={args}:interpolation=cubic:sense=source:eval=frame"
+
+
 def video_filter(shot, info, piece_start, piece_end, zoom=1.0):
     """The ffmpeg graph from [0:v] to an unlabelled 1080x1920 output."""
     w, h = info["width"], info["height"]
@@ -263,6 +279,7 @@ def video_filter(shot, info, piece_start, piece_end, zoom=1.0):
             ch = min(h, max(h * 0.4, person["h"] * h * 3.4))
             cw = min(w, ch * OUT_W / (OUT_H / 2), max(gap * 1.05, h * 0.4))
             ch = min(h, cw * (OUT_H / 2) / OUT_W)
+            cw, ch = cw / max(1.0, zoom), ch / max(1.0, zoom)
             x = min(w - cw, max(0, person["x"] * w - cw / 2))
             y = min(h - ch, max(0, person["y"] * h - ch * 0.42))
             parts.append(

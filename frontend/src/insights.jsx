@@ -112,12 +112,11 @@ export function InsightsPage({ AppShell, PageHeading, Notice }) {
   if (!data) {
     return (
       <AppShell flow={false}>
-        <PageHeading title="Insights" description="What the AI understood about your video." />
+        <PageHeading title="Insights" />
         {error ? <Notice>{error}</Notice> : null}
         {missing ? (
           <section className="panel empty-state">
             <h2>No video analysed yet</h2>
-            <p>Generate a campaign and its summary, chapters and best moments appear here.</p>
             <button className="primary-button" onClick={() => navigate("/campaign")}>Start a campaign</button>
           </section>
         ) : error ? null : <div className="loading-state"><LoaderCircle className="spin" /><span>Loading insights…</span></div>}
@@ -192,8 +191,7 @@ export function InsightsPage({ AppShell, PageHeading, Notice }) {
 
         <aside>
           <form className="panel in-side" onSubmit={submit}>
-            <h2>Make your own clip</h2>
-            <p>Pick any part of the video, up to 3 minutes.</p>
+            <h2>Make your own clip <em>Up to 3 min</em></h2>
             <div className="in-times">
               <label className="field"><span>Start</span><input id="in-start" required value={form.start} placeholder="4:30" onChange={(e) => setForm({ ...form, start: e.target.value })} /></label>
               <label className="field"><span>End</span><input required value={form.end} placeholder="5:10" onChange={(e) => setForm({ ...form, end: e.target.value })} /></label>

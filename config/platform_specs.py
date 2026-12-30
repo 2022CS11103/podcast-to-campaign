@@ -118,8 +118,6 @@ HARD_MAX_SCAN_SECONDS = int(os.getenv("MAX_SCAN_MINUTES") or 180) * 60
 
 # The scan is a funnel: map the whole episode in one call, then study only the
 # best windows, most promising first, and stop when the plan is filled.
-# Quick scans stop at this many good clips, whatever the plan asks for.
-QUICK_TARGET = 4
 # Without captions, a quick scan of anything longer checks slices only.
 SLICES_OVER_SECONDS = 25 * 60
 CANDIDATE_POOL_MIN = 10
@@ -193,6 +191,17 @@ def video_clip_demand(plan: dict) -> int:
     slots, capped — not max(platform).
     """
     return min(video_slot_demand(plan), MAX_UNIQUE_RENDERS) or 0
+
+
+def clips_wanted(plan: dict, quick: bool) -> int:
+    """How many different moments a run looks for.
+
+    Quick: enough to fill the fullest platform, so 4 Reels and 5 Shorts need
+    five, and the same clip may go to both apps. Thorough: a different moment
+    for every slot.
+    """
+    largest = min(largest_video_count(plan), MAX_UNIQUE_RENDERS)
+    return largest if quick else video_clip_demand(plan)
 
 
 def largest_video_count(plan: dict) -> int:

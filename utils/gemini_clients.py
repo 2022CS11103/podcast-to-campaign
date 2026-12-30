@@ -11,6 +11,8 @@ MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 # Picking moments is the one judgement call worth a stronger model. Falls back
 # to MODEL when unset.
 HIGHLIGHT_MODEL = os.getenv("GEMINI_HIGHLIGHT_MODEL") or MODEL
+# Hearing a clip word for word is worth the stronger model too, when one is set.
+CAPTION_MODEL = os.getenv("GEMINI_CAPTION_MODEL") or HIGHLIGHT_MODEL
 MAX_ATTEMPTS = 6
 TIMEOUT_SECONDS = 120
 # A request that timed out twice will not work on the sixth try either.
@@ -102,7 +104,7 @@ def generate_content(prompt: str, model: str = None, json_mode: bool = False, te
     raise last
 
 
-def generate_multimodal(contents):
+def generate_multimodal(contents, model: str = None):
     """Gemini call that can include audio bytes, with the same retry policy."""
     last = None
     timeouts = 0
@@ -110,8 +112,9 @@ def generate_multimodal(contents):
         client = get_client()
         try:
             response = client.models.generate_content(
-                model=MODEL,
+                model=model or MODEL,
                 contents=contents,
+                config={"temperature": 0},
             )
             text = getattr(response, "text", None)
             if text:

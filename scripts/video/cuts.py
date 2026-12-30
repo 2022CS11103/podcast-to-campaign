@@ -15,7 +15,7 @@ from config.editing_style import FILLER_DROP
 # Longest pause left alone, then the breath kept on each side of a cut.
 LEVELS = {
     "off": None,
-    "natural": {"gap": 0.55, "before": 0.14, "after": 0.12},
+    "natural": {"gap": 0.36, "before": 0.14, "after": 0.12},
     "tight": {"gap": 0.28, "before": 0.07, "after": 0.07},
 }
 LEAD_IN = 0.10
@@ -75,8 +75,11 @@ def _level(audio, rate, origin, a, b):
 
 
 def keep_ranges(words, start, end, level="natural", removed=None, drop_fillers=True,
-                audio=None, rate=16000, origin=0.0, keep_tail=False):
-    """Source (start, end) slices to keep, in order and never overlapping."""
+                audio=None, rate=16000, origin=0.0, keep_tail=False, hold=()):
+    """Source (start, end) slices to keep, in order and never overlapping.
+
+    `hold` lists dramatic pauses: silence there is shortened to about 0.7 s, not cut.
+    """
     rules = LEVELS.get(level, LEVELS["natural"])
     removed = [(float(a), float(b)) for a, b in removed or [] if float(b) > float(a)]
 
@@ -124,8 +127,13 @@ def keep_ranges(words, start, end, level="natural", removed=None, drop_fillers=T
                 ranges[-1][1] = min(prev["end"] + pad, word["start"])
                 ranges.append([max(word["start"] - pad, ranges[-1][1]), None])
         elif rules and gap > rules["gap"] and not prev["estimated"] and quiet(prev["end"], word["start"]):
-            ranges[-1][1] = prev["end"] + rules["before"]
-            ranges.append([word["start"] - rules["after"], None])
+            before, after = rules["before"], rules["after"]
+            if any(prev["end"] - 0.4 <= t <= word["start"] + 0.4 for t in hold):
+                if gap <= 0.9:
+                    continue
+                before, after = 0.45, 0.25
+            ranges[-1][1] = prev["end"] + before
+            ranges.append([word["start"] - after, None])
     ranges[-1][1] = tail
     return [(round(a, 3), round(b, 3)) for a, b in ranges if b - a >= 0.08] or [(start, end)]
 

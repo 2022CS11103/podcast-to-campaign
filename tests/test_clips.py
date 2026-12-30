@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -434,3 +435,452 @@ def test_trimming_pauses_never_takes_a_talk_below_forty(monkeypatch, tmp_path):
     assert end > 46 and kept["cut_level"] != "tight"
     total = sum(b - a for a, b in keep_ranges(words_in(segs, 0, end), 0, end, kept["cut_level"]))
     assert total >= 40
+
+
+# --- retention effects -----------------------------------------------------
+
+from scripts.video import broll, sfx  # noqa: E402
+from scripts.video import romanize as romanize_module  # noqa: E402
+from scripts.video.board import render_board  # noqa: E402
+from scripts.video.captions import SAFE_WIDTH, card_box, phrase_cues, place_words, power_words  # noqa: E402
+from scripts.video.effects import board_items, find_stats, plan_effects, summary, zooms_from  # noqa: E402
+from scripts.video.recipe import clean_recipe, default_recipe  # noqa: E402
+from scripts.video.reframe import probe  # noqa: E402
+from scripts.video.romanize import romanize, spell_words  # noqa: E402
+
+
+def spoken(text, start=0.0, step=0.4):
+    return [{"word": w, "start": round(start + i * step, 2), "end": round(start + i * step + 0.3, 2),
+             "estimated": False} for i, w in enumerate(text.split())]
+
+
+def base_recipe(**extra):
+    return {**default_recipe({"start": 0, "end": 60, "hook": "x"}), **extra}
+
+
+def test_stats_need_a_unit_and_are_not_dates():
+    def found(text):
+        return [f"{s['value']} {s['label']}".strip() for s in find_stats(spoken(text))]
+
+    assert found("we made 100 crore in 5 years") == ["100 CRORE", "5 YEARS"]
+    assert found("about 90 percent fail and 40% quit") == ["90%", "40%"]
+    assert found("it cost $40,000 total") == ["$40,000"]
+    assert found("two people met in 2019 one day") == []
+
+
+def test_effects_never_collide_and_never_leave_a_long_gap():
+    text = " ".join(["we built a rocket startup and lost 90 percent of the money in 5 years."] * 11)
+    words = spoken(text)
+    end = words[-1]["end"] + 0.3
+    plan = {"payoff_at": 40, "punch_ins": [{"at_src": 20}, {"at_src": 20.5}, {"at_src": 41}],
+            "board": {"items": [{"at_src": 12, "head": "rocket", "text": "startup", "icon": "launch"},
+                                {"at_src": 16, "head": "90 percent", "text": "money gone", "icon": "../../etc"}]},
+            "broll": [{"at_src": 30, "query": "city street"}]}
+    events = plan_effects(base_recipe(), plan, words, [(0, 25), (25.4, end)], broll_ready=True)
+    assert {"punch", "stat", "board", "broll"} <= {e["type"] for e in events}
+    for a, b in zip(events, events[1:]):
+        assert b["at"] - a["at"] >= 2.5 and b["at"] >= a["at"] + a["seconds"]
+        assert b["at"] - max(a["at"], a["at"] + a["seconds"] - 2) <= 6.5
+    assert events[0]["at"] >= 3.5
+    assert [p["icon"] for e in events if e["type"] == "board" for p in e["items"]] == ["launch", ""]
+    assert plan_effects(base_recipe(effects="off"), plan, words, [(0, end)]) == []
+    assert not any(e["type"] == "broll" for e in plan_effects(base_recipe(), plan, words, [(0, end)]))
+
+
+def test_hiding_an_effect_leaves_the_others_where_they_were():
+    words = spoken(" ".join(["we lost 90 percent of the money that night."] * 14))
+    ranges = [(0, words[-1]["end"] + 0.3)]
+    before = plan_effects(base_recipe(), {}, words, ranges)
+    gone = before[1]["id"]
+    after = plan_effects(base_recipe(hidden=[gone]), {}, words, ranges)
+    assert [e["id"] for e in after] == [e["id"] for e in before]
+    assert [e["id"] for e in after if e["hidden"]] == [gone]
+    assert summary(after)[1]["hidden"] is True
+    punches = [e for e in after if e["type"] == "punch" and not e["hidden"]]
+    assert len(zooms_from(after, ranges, 1.1)) == len(punches)
+
+
+def test_bad_director_values_do_not_break_the_plan():
+    plan = {"payoff_at": "soon", "punch_ins": [{"at_src": None}, 4], "board": "x",
+            "broll": [{"at_src": 9, "query": "http://a.b/?q=1"}], "dramatic_pauses": ["z", float("nan")]}
+    words = spoken("nothing special is said here at all " * 8)
+    assert isinstance(plan_effects(base_recipe(), plan, words, [(0, words[-1]["end"])], True), list)
+
+
+def test_dramatic_pause_is_shortened_not_removed():
+    words = spoken("and then I said") + spoken("you are fired", start=3.5)
+    plain = keep_ranges(words, 0, 5)
+    held = keep_ranges(words, 0, 5, hold=[2.4])
+    length = lambda rs: sum(b - a for a, b in rs)  # noqa: E731
+    assert 0.3 < length(held) - length(plain) < 0.7
+
+
+def test_old_edit_loads_and_bad_effect_values_are_refused():
+    base = base_recipe()
+    old = {k: v for k, v in base.items() if k not in ("effects", "graphics", "broll", "sfx", "music", "hidden")}
+    assert clean_recipe(old, base)["effects"] == "full"
+    made = clean_recipe({**base, "hidden": ["punch:12.40", "x; rm", 4]}, base)
+    assert made["hidden"] == ["punch:12.40"]
+    with pytest.raises(ValueError):
+        clean_recipe({**base, "effects": "max"}, base)
+
+
+def test_sound_levels_and_ducking():
+    rate = 48000
+    for kind, db in (("whoosh", -20), ("pop", -18), ("bass", -16)):
+        assert abs(20 * np.log10(sfx._loudest(sfx.make_sound(kind, rate), rate)) - db) < 0.1
+    gain = 20 * np.log10(np.maximum(sfx.duck(rate * 10, rate, [(0, 3), (6, 10)], [(4.4, 5.0)]), 1e-6))
+    assert abs(gain[rate * 1] + 28) < 0.5 and abs(gain[int(rate * 3.8)] + 18) < 0.5
+    assert gain[int(rate * 4.7)] < -60
+
+
+def as_rows(text, start=0.0, step=0.4):
+    return [{"text": w["word"], "start": w["start"], "end": w["end"]} for w in spoken(text, start, step)]
+
+
+def test_phrases_are_two_to_four_words_and_break_at_a_pause():
+    style = STYLES["kinetic"]
+    cues = phrase_cues(as_rows("we lost all of it that night") + as_rows("then I called my father", start=3.5), style)
+    text = [" ".join(r["text"] for r in cue) for cue in cues]
+    assert all(2 <= len(cue) <= 4 for cue in cues)
+    assert not any("night then" in t for t in text)
+    joined = [" ".join(r["text"] for r in c) for c in phrase_cues(as_rows("ek company ne 100 crore kamaye the"), style)]
+    assert any("100 crore" in t for t in joined)
+
+
+def test_numbers_and_strong_words_are_marked():
+    cues = phrase_cues(as_rows("I lost forty thousand dollars and it was a very bad galti for me"), STYLES["kinetic"])
+    named = {cues[n][i]["text"]: kind for (n, i), kind in power_words(cues, []).items()}
+    assert named == {"forty": "number", "thousand": "number", "dollars": "number", "galti": "bad"}
+
+
+def test_one_word_is_lit_at_every_moment_of_a_phrase(tmp_path):
+    pieces = [{"src_start": 0, "src_end": 6, "shot": {"layout": "follow"}}]
+    # The gap between the two phrases is 0.4 s: held on screen, never blank.
+    rows = as_rows("this is the plan") + as_rows("nobody told you", start=1.9)
+    write_captions(rows, pieces, tmp_path / "c.ass", style="kinetic", accent="#FACC15")
+    front = [line for line in (tmp_path / "c.ass").read_text(encoding="utf-8").splitlines() if line.startswith("Dialogue: 5")]
+    assert len(front) == 7
+    lit = [tuple(map(int, re.search(r"\\t\((\d+),\d+,\\1c&H15CCFA&\)", line).groups())) for line in front[:4]]
+    assert [t for t, in lit] == [0, 400, 800, 1200]
+    off = [int(re.search(r"\\t\((\d+),\d+,\\1c&HFFFFFF&\)", line)[1]) for line in front[:3]]
+    assert off == [400, 800, 1200]
+    assert front[0].split(",")[2] == front[4].split(",")[1]
+    assert all("fscx112" in line for line in front)
+
+
+def test_words_stay_inside_the_safe_width_even_when_long():
+    cue = as_rows("internationalisation responsibility")
+    for word in place_words(cue, {(0, 0): "key"}, 0, STYLES["kinetic"], 2, 1378):
+        half = word["width"] * 1.12 / 2
+        assert word["x"] - half >= 540 - SAFE_WIDTH / 2 - 1 and word["x"] + half <= 1080 * 0.85 + 1
+        assert 1920 * 0.55 < word["y"] < 1920 * 0.75
+
+
+def test_hindi_is_written_in_english_letters_and_stutter_is_shown_once(monkeypatch):
+    assert romanize("भाई ये गलत है", {}) == "bhai ye galat hai"
+    assert romanize("90% करोड़, सपना", {"सपना": "sapna"}) == "90% crore, sapna"
+    assert romanize("Already English", {}) == "Already English"
+    pieces = [{"src_start": 0, "src_end": 9}]
+    rows = output_words(spoken("umm मैं मैं dheere dheere चला"), pieces, {"1.60": "Dheere!"})
+    assert [r["text"] for r in rows] == ["main", "dheere", "Dheere!", "chala"]
+    # The repeated word's time is kept, so the next word still lands on the voice.
+    assert rows[0]["end"] == pytest.approx(1.1) and rows[1]["start"] == pytest.approx(1.2)
+    assert output_words(spoken("गलत"), pieces, roman=False)[0]["text"] == "गलत"
+
+
+def test_ai_spelling_is_checked_and_survives_a_bad_reply(monkeypatch, tmp_path):
+    monkeypatch.setattr(romanize_module, "MAP_FILE", tmp_path / "words.json")
+    assert spell_words(["मार्केटिंग सपना"], lambda p: "not json") == {}
+    got = spell_words(["मार्केटिंग सपना"], lambda p: json.dumps({"मार्केटिंग": "marketing", "सपना": "{\\fs900}"}))
+    assert got == {"मार्केटिंग": "marketing"} == romanize_module.load_map()
+
+
+def test_board_waits_for_the_words_and_refuses_unspoken_numbers():
+    words = spoken("pehle humne ek chhoti team banayi phir office liya aur 5 saal baad profit aaya tha dosto", start=10)
+    plan = {"board": {"items": [
+        {"at_src": 11, "head": "Team", "text": "chhoti team", "icon": "people"},
+        {"at_src": 13, "head": "1987", "text": "office", "icon": "home"},
+        {"at_src": 12, "head": "5 saal", "text": "profit", "icon": "growth"},
+    ]}}
+    items = board_items(plan, words)
+    assert [p["head"] for p in items] == ["Team", "5 saal"]
+    assert items[0]["src"] == words[3]["start"] and items[1]["src"] == words[10]["start"]
+    assert board_items({"board": {"items": plan["board"]["items"][:1]}}, words) == []
+
+
+def test_board_renders_the_right_length(tmp_path):
+    points = [{"t": 0.3, "head": "Team", "text": "chhoti si", "icon": "people"}, {"t": 0.9, "head": "Profit", "text": "", "icon": ""}]
+    render_board(points, 1.5, 10, tmp_path / "b.mp4", faces=2)
+    assert probe(tmp_path / "b.mp4")["duration"] >= 1.5
+
+
+def test_stat_card_stays_in_the_safe_zone():
+    for layout in ("follow", "split", "fit"):
+        pieces = [{"src_start": 0, "src_end": 9, "shot": {"layout": layout}}]
+        x, y, w, h = card_box({"at": 1, "value": "1,00,00,000", "label": "RUPEES"}, pieces)
+        assert w <= SAFE_WIDTH and x + w <= 1080 * 0.85 + 1 and y >= 1920 * 0.11 and y + h <= 1920 * 0.45
+
+
+def test_broll_without_a_key_or_network_is_skipped(monkeypatch, tmp_path):
+    monkeypatch.setattr(broll, "CACHE", tmp_path)
+    monkeypatch.setattr(broll, "api_key", lambda: "")
+    assert broll.fetch("city street") is None
+    monkeypatch.setattr(broll, "api_key", lambda: "secret-key")
+
+    def down(*_a, **_k):
+        raise broll.requests.ConnectionError("secret-key")
+    monkeypatch.setattr(broll.requests, "get", down)
+    assert broll.fetch("city street") is None
+
+    class Reply:
+        def __init__(self, data=None): self.data = data
+        def raise_for_status(self): pass
+        def json(self): return self.data
+        def iter_content(self, _n): return [b"video"]
+        def __enter__(self): return self
+        def __exit__(self, *_a): return False
+
+    calls = []
+    portrait = {"file_type": "video/mp4", "width": 1080, "height": 1920, "link": "https://x/v.mp4"}
+    found = {"videos": [{"duration": 9, "url": "https://p/1", "user": {"name": "Asha"}, "video_files": [portrait]}]}
+
+    def up(url, **kwargs):
+        calls.append((url, kwargs.get("headers")))
+        return Reply(found)
+    monkeypatch.setattr(broll.requests, "get", up)
+    assert broll.fetch("city street")["by"] == "Asha"
+    assert broll.fetch("city street")["path"].endswith("city-street.mp4")
+    # Searched and downloaded once, and the key only ever went to the search.
+    assert len(calls) == 2 and calls[1][1] is None
+
+
+def test_ready_folder_holds_only_finished_posts(tmp_path):
+    from utils.ready_folder import build
+
+    video = tmp_path / "instagram_reels" / "r1.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"clip")
+    variants = [{"id": "A", "hook": "Old", "caption": "old"}, {"id": "B", "hook": "I lost ₹40,000!", "caption": "Yeh raat #story"}]
+    bank = {"items": [
+        {"id": "clip_1", "assigned_platform": "instagram_reels", "platform_video_file": str(video),
+         "variants": variants, "active_variant": "B", "scheduled_date": "2026-12-31"},
+        {"id": "clip_2", "assigned_platform": "linkedin", "hook": "भाई", "summary": "Post text", "scheduled_date": "2026-12-30"},
+        {"id": "clip_3", "assigned_platform": "youtube_shorts", "platform_video_file": str(tmp_path / "gone.mp4")},
+        {"id": "clip_4", "assigned_platform": "twitter", "status": "skipped", "hook": "no"},
+    ]}
+    (tmp_path / "content_bank.json").write_text(json.dumps(bank), encoding="utf-8")
+    (tmp_path / "ready_to_post").mkdir()
+    (tmp_path / "ready_to_post" / "stale.mp4").write_bytes(b"old")
+    assert build(tmp_path) == (1, 1)
+    ready = tmp_path / "ready_to_post"
+    found = sorted(p.relative_to(ready).as_posix() for p in ready.rglob("*") if p.is_file())
+    assert found == ["POSTING_PLAN.txt", "instagram_reels/01_i-lost-40-000.mp4",
+                     "instagram_reels/01_i-lost-40-000.txt", "linkedin/01_clip_2.txt"]
+    assert "Yeh raat #story" in (ready / found[2]).read_text(encoding="utf-8")
+
+
+def test_every_requested_reel_and_short_gets_a_clip():
+    from config.platform_specs import clips_wanted
+    from scripts.ai.platform_router import assign_distinct_video_slots
+
+    plan = {"instagram_reels": {"count": 4}, "youtube_shorts": {"count": 5}, "linkedin": {"count": 4}}
+    assert clips_wanted(plan, quick=True) == 5 and clips_wanted(plan, quick=False) == 9
+
+    def fill(n):
+        clips = [{"chunk_id": i, "start": i * 100, "end": i * 100 + 50, "overall_score": 90 - i} for i in range(n)]
+        picks = assign_distinct_video_slots(clips, plan)
+        ids = {p: [c["chunk_id"] for c, _ in rows] for p, rows in picks.items()}
+        assert all(len(set(v)) == len(v) for v in ids.values())
+        return ids
+
+    five = fill(5)
+    assert (len(five["instagram_reels"]), len(five["youtube_shorts"])) == (4, 5)
+    nine = fill(9)
+    assert not set(nine["instagram_reels"]) & set(nine["youtube_shorts"])
+    assert [len(v) for v in fill(3).values()] == [3, 3]
+
+
+def test_unread_parts_cover_what_the_map_skipped():
+    from scripts.pipeline.scan_highlights import unread_windows
+
+    rest = unread_windows([{"start": 700, "end": 800}, {"start": 0, "end": 100}, {"start": 90, "end": 150}], 830, 60)
+    assert [(round(w["start"]), round(w["end"])) for w in rest] == [(150, 425), (425, 700)]
+    assert unread_windows([{"start": 0, "end": 500}], 500, 60) == []
+
+
+def test_caption_check_reads_real_pixels(tmp_path):
+    from scripts.video.captions import caption_moment, captions_drawn
+
+    pieces = [{"src_start": 0, "src_end": 6, "shot": {"layout": "follow"}}]
+    write_captions(as_rows("this is what they said to me that day in the office"), pieces, tmp_path / "a.ass", style="kinetic")
+    at = caption_moment((tmp_path / "a.srt").read_text(encoding="utf-8"))
+    assert at > 3 and captions_drawn(tmp_path / "a.ass", at)
+    write_captions(as_rows("nothing shown"), pieces, tmp_path / "b.ass", style="kinetic", show_words=False)
+    assert not captions_drawn(tmp_path / "b.ass", 0.5)
+
+
+def test_board_knows_which_videos_have_captions_and_shows_the_published_text(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    import api.clip_editor as api_editor
+    import api.main as api_main
+
+    monkeypatch.setattr(api_editor, "OUTPUT", tmp_path)
+    monkeypatch.setattr(api_main, "_item_play_url", lambda item: "/media/x.mp4" if item.get("clip_index") else None)
+    rows = [{"index": 1, "ok": True, "cues": 40, "recipe": {"captions": True}},
+            {"index": 2, "ok": True, "cues": 0, "recipe": {"captions": False}}, {"index": 3, "ok": False}]
+    (tmp_path / "edit_execution.json").write_text(json.dumps({"clips": rows}), encoding="utf-8")
+    assert api_editor.captions_status()["missing"] == [2]
+    text = [{"id": "A", "hook": "First", "caption": "a"}, {"id": "B", "hook": "Second", "caption": "b"}]
+    items = api_main._decorate_board_items([
+        {"id": "1", "chunk_id": 7, "clip_index": 1, "assigned_platform": "instagram_reels", "variants": text},
+        {"id": "2", "chunk_id": 7, "clip_index": 2, "assigned_platform": "youtube_shorts", "variants": text},
+        {"id": "3", "chunk_id": 7, "assigned_platform": "linkedin", "variants": text, "active_variant": "B"},
+    ])
+    assert [i["has_captions"] for i in items] == [True, False, None]
+    assert [i["display_caption"] for i in items] == ["a", "a", "b"]
+
+
+def test_any_page_can_ask_for_the_running_campaign(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    import api.main as api_main
+    from api.job_manager import JobManager
+
+    jobs = JobManager()
+    monkeypatch.setattr(api_main, "job_manager", jobs)
+    assert api_main.active_job() == {"job_id": None}
+    job = jobs.create_job("video")
+    jobs.update(job, status="running", step="editing")
+    now = api_main.active_job()
+    assert now["job_id"] == job and now["status"] == "running" and now["progress_percent"] > 0
+    jobs.update(job, status="completed")
+    assert api_main.active_job() == {"job_id": None}
+
+
+# --- caption words and placement --------------------------------------------
+
+from scripts.ai import caption_words as rehear  # noqa: E402
+from scripts.video.caption_place import LINE, choose, cost  # noqa: E402
+
+
+def test_misheard_words_are_corrected_and_keep_the_real_timing():
+    heard = spoken("छक्का तो मैं ने सोचा") + spoken("ये नहीं चले गा", start=4.0)
+    said = "Accha, toh maine socha. Ye nahi chalega!".split()
+    out = rehear.merge(heard, said, 0, 6)
+    assert [w["word"] for w in out] == said
+    at = {w["word"]: w["start"] for w in out}
+    assert at["Accha,"] == 0 and at["toh"] == pytest.approx(0.4) and at["socha."] == pytest.approx(1.6)
+    # The pause stays a pause: the next sentence starts where it was heard.
+    assert at["Ye"] == pytest.approx(4.0) and out[3]["end"] < 2.1
+    assert all(a["end"] <= b["start"] + 0.001 and a["start"] < a["end"] for a, b in zip(out, out[1:]))
+
+
+def test_words_the_first_model_missed_or_joined_get_a_place():
+    heard = [{"word": "kyakar", "start": 1.0, "end": 1.5}, {"word": "rahe", "start": 1.5, "end": 1.8},
+             {"word": "dost", "start": 4.0, "end": 4.4}]
+    out = rehear.merge(heard, "kya kar rahe ho mere dost".split(), 0, 5)
+    assert [w["word"] for w in out] == "kya kar rahe ho mere dost".split()
+    assert all(1.0 <= w["start"] <= 4.0 for w in out) and out[-1]["start"] == 4.0
+    starts = [w["start"] for w in out]
+    assert starts == sorted(starts) and len(set(starts)) == len(starts)
+
+
+def test_a_wrong_second_hearing_is_refused():
+    heard = spoken("we lost all of our money in one night and nobody came to help us")
+    assert rehear.merge(heard, [], 0, 7) is None
+    assert rehear.merge(heard, ["Sorry."], 0, 7) is None
+    assert rehear.merge(heard, ("la " * 90).split(), 0, 7) is None
+    assert rehear.merge(heard, "xylo brkt qqq vvv zzz jjj pqpq mnmn krkr dfdf gfgf bvbv wxwx rtrt".split(), 0, 7) is None
+
+
+def test_check_clips_rewrites_only_the_clip_and_remembers_it(monkeypatch, tmp_path):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    lines = [{"start": 0, "end": 3.9, "text": "", "words": spoken("one two three four five six seven eight", step=0.45)},
+             {"start": 10, "end": 14, "text": "chhakka toh sahi hai na yaar", "words": spoken("chhakka toh sahi hai na yaar", start=10)}]
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps({"segments": lines}), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(rehear, "_listen", lambda *a: calls.append(a) or "Accha, toh sahi hai na yaar.".split())
+    clip = [{"start": 10, "end": 13}]
+    assert rehear.check_clips(video, clip, path, say=lambda *_: None) == 1
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["segments"][0] == lines[0]
+    assert data["segments"][1]["text"] == "Accha, toh sahi hai na yaar."
+    assert rehear.check_clips(video, clip, path, say=lambda *_: None) == 1 and len(calls) == 1
+
+    def busy(*_a):
+        raise RuntimeError("429")
+    monkeypatch.setattr(rehear, "_listen", busy)
+    assert rehear.check_clips(video, [{"start": 0, "end": 3}], path, say=lambda *_: None) == 0
+    assert json.loads(path.read_text(encoding="utf-8"))["segments"] == data["segments"]
+
+
+def test_reply_wrapping_is_removed():
+    assert rehear.tidy("```text\nHost: Accha [laughs] 100 crore!\n```") == ["Accha", "100", "crore!"]
+
+
+def test_captions_avoid_faces_and_stay_put():
+    calm = np.zeros((640, 360), np.uint8)
+    normal, low = [([(400, 500, 280, 380)], calm)], [([(300, 1000, 460, 560)], calm)]
+    assert choose(["follow"] * 3, [normal] * 3) == [(2, LINE)] * 3
+    align, y = choose(["follow"], [low])[0]
+    assert not (y > 1000 and y - 240 < 1560)
+    # Both people of a split screen: the seam covers nobody.
+    assert choose(["split"], [[([(400, 250, 280, 380), (400, 1210, 280, 380)], calm)]]) == [(5, 960)]
+    busy = calm.copy()
+    busy[(LINE - 240) // 3:LINE // 3:2] = 255
+    assert cost((2, LINE, LINE - 240, LINE), [([], busy)]) > 1
+
+
+def test_caption_size_choices_change_the_letters(tmp_path):
+    pieces = [{"src_start": 0, "src_end": 6, "shot": {"layout": "follow"}}]
+    sizes = []
+    for size in ("small", "medium", "large"):
+        write_captions(as_rows("this is the plan"), pieces, tmp_path / "c.ass", style="kinetic", size=size, places=[(2, 1240)])
+        text = (tmp_path / "c.ass").read_text(encoding="utf-8")
+        sizes.append(max(int(v) for v in re.findall(r"Dialogue: 5.*?\\fs(\d+)", text)))
+        assert all(float(v) < 1240 for v in re.findall(r"\\pos\([\d.]+,([\d.]+)\)", text))
+    assert sizes == sorted(set(sizes)) and sizes[1] < 128
+
+
+def test_key_words_get_the_topics_font_and_ordinary_words_stay_plain():
+    from config.caption_looks import FONTS, LOOKS
+
+    cue = as_rows("yeh meri sabse badi galti")[:4] + as_rows("galti", start=1.6)
+    for topic, look in LOOKS.items():
+        words = place_words(cue, {(0, 4): "bad"}, 0, STYLES["kinetic"], 2, 1378, look)
+        assert {w["family"] for w in words[:4]} == {"Poppins SemiBold"}
+        big = words[4]
+        assert big["family"] == FONTS[look["font"]][0] and big["text"] == ("GALTI" if look["upper"] else "galti")
+        caps = [w["em"] * FONTS[w["font"]][4] for w in words]
+        assert 1.75 < caps[4] / caps[0] < 2.3
+        # Different fonts on one line still stand on the same line.
+        assert len({round(w["baseline"]) for w in words}) <= 3
+        assert all(w["x"] + w["width"] / 2 <= 1080 * 0.85 + 1 for w in words)
+
+
+def test_a_font_without_the_rupee_sign_is_not_used_for_it():
+    from config.caption_looks import LOOKS
+
+    word = place_words(as_rows("₹40,000"), {(0, 0): "number"}, 0, STYLES["kinetic"], 2, 1378, LOOKS["smart"])[0]
+    assert word["family"] == "Poppins ExtraBold"
+    assert place_words(as_rows("₹40,000"), {(0, 0): "number"}, 0, STYLES["kinetic"], 2, 1378, LOOKS["money"])[0]["family"] == "Anton"
+
+
+def test_not_every_phrase_is_loud_and_the_topic_is_found():
+    from scripts.video.captions import topic_of
+
+    cues = phrase_cues(as_rows("love love love love pain pain pain pain fear fear fear fear secret secret secret secret"), STYLES["kinetic"])
+    loud = {n for n, _ in power_words(cues, [])}
+    assert len(cues) >= 4 and 2 not in loud and {0, 1} <= loud
+    assert topic_of({"topic": "fun"}, []) == "fun"
+    assert topic_of({"goal": "story"}, as_rows("paisa business profit aur loan")) == "money"
+    assert topic_of({"goal": "educational"}, as_rows("nothing here")) == "smart"
+
+
+def test_director_topic_is_checked():
+    base = base_recipe()
+    assert base["caption_topic"] == "auto" and clean_recipe({**base, "caption_topic": "money"}, base)["caption_topic"] == "money"
+    with pytest.raises(ValueError):
+        clean_recipe({**base, "caption_topic": "neon"}, base)

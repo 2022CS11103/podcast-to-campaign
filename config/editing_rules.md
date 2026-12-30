@@ -28,8 +28,9 @@ Every cut answers one question: why should someone stop scrolling here?
 - Remove every silence longer than the pace threshold, keeping a short breath
   so speech never sounds clipped.
   - `fast`: cut silences over 0.22s
-  - `medium`: cut silences over 0.40s
+  - `medium`: cut silences over 0.36s
   - `hold`: cut silences over 0.85s
+- A dramatic pause named in `dramatic_pauses` stays, shortened to about 0.7s.
 - Never cut inside a word. Jump cuts only between sentences, never mid-clause.
 - A pause inside a sentence is a breath. Shorten it only when it is long and silent.
 - Keep the cut rhythm inside the pace band. Too few cuts feels like a raw
@@ -43,23 +44,24 @@ Every cut answers one question: why should someone stop scrolling here?
 
 Zooms mark meaning. They are not decoration and they are not constant motion.
 
-- 1–3 punch-ins per clip. `hold` pace takes at most 2.
-- The first punch-in lands on the opening hook.
+- The clip opens at 1.15x and settles to normal over 2.5s. That is automatic.
+- Name 1–3 punch-ins on the lines that matter. The renderer adds a few between
+  them so nothing stays still longer than about 5s.
 - The last punch-in lands on the payoff, the line the clip exists for.
-- Zoom range by pace: `fast` 1.14–1.28, `medium` 1.12–1.24, `hold` 1.10–1.18.
-- Duration 0.5–1.0s. Consecutive punch-ins stay at least 1.5s apart.
-- No punch-in in the first 0.3s or across the final 0.4s of the clip.
+- A punch-in is 1.22x and holds to the end of its sentence, 1.2–3.5s.
 
 ## 5. Captions
 
-- Read-in-one-glance cues: at most 4 words, at most 2 lines.
+- Read-in-one-glance cues: 2-4 words, broken at pauses over 0.35s.
+- Ordinary words are plain and white. One key word per phrase is large, with a font
+  and colour that fit the topic. Not in every phrase.
 - A cue holds 0.45–2.1s. Cues never overlap.
 - Word-level timings drive cue timing when the transcript has them; otherwise
   spread words evenly across the sentence.
 - `emphasize` carries 1–4 punchy words from the hook or payoff. Those words pop.
 - Filler words alone never earn a cue: the, a, and, uh, um, like, so, just.
 - Captions live in the lower safe area, clear of platform UI.
-- The hook title holds for the first 1.45s only, then gets out of the way.
+- The hook title holds for the first 3s, then fades.
 
 ## 6. Retention shape
 
@@ -113,11 +115,16 @@ A Short is a story, not a 30-second extract.
 - Jump-cut filler words (`um`, `uh`) and dead air. Never cut inside a word.
 - Micro-fade (about 70ms) between stitched beats so the join is a cut, not a glitch.
 
-## 8c. Motion graphics / B-roll
+## 8c. Sketch board, cards and stock footage
 
-- On the claim or payoff, flash a kinetic title card (the emphasized words).
-- At most two cards. Never cover the first 1.5s — the face is the hook.
-- Cards are 0.85–1.2s. Talking-head audio keeps playing under a cutaway when possible.
+- One change at a time. Two visual changes never start within 2.5s of each other.
+- Nothing covers the first 3.5s: the face and the title are the hook.
+- A spoken number with a unit (90%, 100 crore, 5 years) gets a card automatically.
+- When 2-4 things are explained in a row, a chalkboard writes them as they are said.
+  Only the speaker's own words and numbers go on it.
+- Stock footage is for places, scenes and events. The voice keeps running under it.
+- Captions keep one place, 28% up from the bottom. Cards appear above the head, so
+  the two never meet. Everything stays off the right 15%.
 
 ## 9. Quality gate
 

@@ -1,73 +1,82 @@
-"""Kinetic title cards — local stand-in for AI B-roll on abstract claims."""
+"""Vertical stock footage from Pexels, only when PEXELS_API_KEY is set in .env."""
 
 from __future__ import annotations
 
-import subprocess
+import json
+import os
+import shutil
 from pathlib import Path
 
-import cv2
-import numpy as np
+import requests
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+CACHE = PROJECT_ROOT / "data" / "broll"
+SEARCH_URL = "https://api.pexels.com/v1/videos/search"
+MAX_BYTES = 60_000_000
 
 
-def _wrap(text: str, limit: int = 14) -> list[str]:
-    words = [w for w in (text or "").split() if w]
-    lines, bucket = [], []
-    for word in words:
-        trial = (" ".join(bucket + [word])).strip()
-        if len(trial) > limit and bucket:
-            lines.append(" ".join(bucket))
-            bucket = [word]
-        else:
-            bucket.append(word)
-    if bucket:
-        lines.append(" ".join(bucket))
-    return lines[:3] or [""]
+def api_key():
+    key = (os.environ.get("PEXELS_API_KEY") or "").strip()
+    if not key:
+        try:
+            from dotenv import dotenv_values
+            key = (dotenv_values(PROJECT_ROOT / ".env").get("PEXELS_API_KEY") or "").strip()
+        except ImportError:
+            pass
+    return key
 
 
-def render_card(title: str, subtitle: str, dest: Path, duration: float = 1.05) -> Path:
-    """Write a 1080x1920 mp4 of a bouncing claim card."""
-    canvas = np.zeros((1920, 1080, 3), dtype=np.uint8)
-    canvas[:] = (18, 12, 10)
-    cv2.rectangle(canvas, (0, 820), (1080, 1100), (0, 180, 255), thickness=-1)
-    cv2.rectangle(canvas, (0, 820), (1080, 1100), (255, 255, 255), thickness=8)
+def _pick(videos, seconds):
+    """The first long-enough portrait result, at the size nearest 1080x1920."""
+    for video in videos or []:
+        files = [
+            f for f in video.get("video_files") or []
+            if f.get("file_type") == "video/mp4" and (f.get("height") or 0) > (f.get("width") or 0)
+            and (f.get("height") or 0) >= 960 and str(f.get("link") or "").startswith("https://")
+        ]
+        if files and float(video.get("duration") or 0) >= seconds:
+            return video, min(files, key=lambda f: abs(f["height"] - 1920))
+    return None, None
 
-    font = cv2.FONT_HERSHEY_DUPLEX
-    lines = _wrap((title or "WATCH THIS").upper(), 16)
-    y = 920 - 40 * (len(lines) - 1)
-    for line in lines:
-        scale = 2.3 if len(line) < 12 else 1.7
-        size, _ = cv2.getTextSize(line, font, scale, 5)
-        x = max(40, (1080 - size[0]) // 2)
-        cv2.putText(canvas, line, (x, y), font, scale, (10, 10, 10), 5, cv2.LINE_AA)
-        y += 90
 
-    if subtitle:
-        sub = " ".join(_wrap(subtitle, 28)[:2])
-        size, _ = cv2.getTextSize(sub, font, 1.05, 2)
-        cv2.putText(
-            canvas, sub, (max(40, (1080 - size[0]) // 2), 1180),
-            font, 1.05, (230, 230, 230), 2, cv2.LINE_AA,
-        )
-
-    png = dest.with_suffix(".png")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(png), canvas)
-    dur = max(0.7, float(duration))
+def fetch(query, seconds=3.0):
+    """{"path", "by", "url"} for a clip matching the query, or None. Never raises."""
+    key = api_key()
+    if not key or not query:
+        return None
+    name = "-".join(query.lower().split())
+    path, note = CACHE / f"{name}.mp4", CACHE / f"{name}.json"
     try:
-        subprocess.run(
-            [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-loop", "1", "-t", f"{dur:.2f}", "-i", str(png),
-                "-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=r=44100:cl=stereo",
-                "-vf", "scale=1080:1920,format=yuv420p",
-                "-shortest",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "26",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2",
-                str(dest),
-            ],
-            check=True,
-            capture_output=True,
+        if path.is_file() and note.is_file():
+            return {**json.loads(note.read_text(encoding="utf-8")), "path": str(path)}
+        found = requests.get(
+            SEARCH_URL, headers={"Authorization": key}, timeout=12,
+            params={"query": query, "orientation": "portrait", "per_page": 8},
         )
-    finally:
-        png.unlink(missing_ok=True)
-    return dest
+        found.raise_for_status()
+        video, file = _pick(found.json().get("videos"), seconds)
+        if not video:
+            return None
+        CACHE.mkdir(parents=True, exist_ok=True)
+        # Two clips can want the same query at once, so each writes its own part file.
+        part = path.with_suffix(f".{os.getpid()}-{id(video)}.part")
+        try:
+            size = 0
+            with requests.get(file["link"], stream=True, timeout=20) as reply, open(part, "wb") as out:
+                reply.raise_for_status()
+                for block in reply.iter_content(1 << 18):
+                    size += len(block)
+                    if size > MAX_BYTES:
+                        raise ValueError("stock clip is too large")
+                    out.write(block)
+            user = video.get("user") or {}
+            credit = {"by": user.get("name") or "Pexels", "url": video.get("url") or "https://www.pexels.com"}
+            note.write_text(json.dumps(credit, ensure_ascii=False), encoding="utf-8")
+            shutil.move(str(part), str(path))
+        finally:
+            part.unlink(missing_ok=True)
+        return {**credit, "path": str(path)}
+    except (requests.RequestException, OSError, ValueError, KeyError) as exc:
+        # The message can hold the request, so name the kind of error only.
+        print(f"    B-roll '{query}' skipped ({type(exc).__name__})", flush=True)
+        return None

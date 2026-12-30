@@ -941,3 +941,40 @@ h1, h2, h3 { letter-spacing: -.02em; text-wrap: balance; }
 .calendar-panel { padding: 22px; }
 .calendar-day { border-radius: var(--r-in); }
 .cal-status { text-transform: none; letter-spacing: 0; font-weight: 500; }
+
+/* Captions on finished videos */
+.cap-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--panel-soft); }
+.cap-banner strong { font-size: 14px; }
+.cap-banner p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.cap-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--amber); }
+.cap-badge.on { color: var(--green); }
+.asset-caption.full { max-height: 190px; overflow-y: auto; font-size: 13px; margin-top: 10px; }
+.asset-more { margin: 10px 0; font-size: 12.5px; color: var(--muted); }
+.asset-more summary { cursor: pointer; padding: 4px 0; }
+
+/* A campaign being made, on every page */
+.job-bar { position: relative; overflow: hidden; display: flex; align-items: center; gap: 12px; width: 100%; margin: 0 0 20px; padding: 13px 16px; text-align: left; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--panel-soft); color: var(--text); font: inherit; }
+button.job-bar { cursor: pointer; }
+button.job-bar:hover { background: var(--raised); }
+.job-bar-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.job-bar strong { font-size: 14px; }
+.job-bar small { font-size: 12.5px; color: var(--muted); }
+.job-bar-go { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.job-bar > i { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--primary); transition: width .6s ease; }
+.job-bar.ended { flex-wrap: wrap; }
+.nav-busy { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--green); animation: nav-busy 1.6s ease-in-out infinite; }
+@keyframes nav-busy { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .nav-busy { animation: none; } }
+@media (max-width: 520px) { .job-bar-go { font-size: 0; } }
+
+/* Headings carry the page, so a quiet tag replaces a sentence of help */
+h2 > em { margin-left: 8px; font-style: normal; font-size: 12px; font-weight: 500; color: var(--muted); }
+.timeline-copy { align-self: center; }
+.account-card, .account-card-body { min-height: 0; height: auto; }
+.account-grid { align-items: start; }
+.show-types button { min-height: 0; padding-block: 14px; }
+.stop-panel .summary-title { margin-bottom: 14px; }
+.highlight-brief h2 { margin-bottom: 16px; }
+.auth-panel form h2 { margin-bottom: 22px; }
+.field > .show-types { margin-top: 2px; }
+.timeline-item { min-height: 56px; }

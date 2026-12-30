@@ -132,10 +132,10 @@ def overlap_ratio(a, b):
 
 def assign_distinct_video_slots(clips, plan):
     """
-    Round-robin Shorts / Reels / TikTok onto distinct cuts only.
+    Round-robin Shorts / Reels / TikTok, a different cut each while they last.
 
-    Never assign the exact same chunk/file twice. Overlapping windows
-    from the ranker are fine; byte-identical copies are not.
+    After that a clip already on one app fills an empty slot on another, which
+    is how creators post anyway. The same clip never goes twice to one app.
     """
     platforms = [
         p for p in VIDEO_PLATFORMS
@@ -159,6 +159,9 @@ def assign_distinct_video_slots(clips, plan):
         pool = distinct or unused_global
         if pool:
             return _rank(pool, platform)[0], False
+        shared = [c for c in clips if c.get("chunk_id") not in used_on[platform]]
+        if shared:
+            return _rank(shared, platform)[0], False
         return None, False
 
     while any(remaining[p] > 0 for p in platforms):
@@ -182,7 +185,7 @@ def assign_distinct_video_slots(clips, plan):
         if left > 0:
             print(
                 f"   ⚠️  {platform}: {left} slot(s) unfilled — not enough distinct cuts "
-                "(refusing to duplicate the exact same Short/Reel)."
+                "(the same clip is never posted twice on one app)."
             )
     for platform, chosen in picks.items():
         unique_n = len({c.get("chunk_id") for c, _ in chosen})
@@ -192,8 +195,7 @@ def assign_distinct_video_slots(clips, plan):
         overlap = ids["youtube_shorts"] & ids["instagram_reels"]
         if overlap:
             print(
-                f"   ⚠️  Shorts and Reels share moment(s) {sorted(overlap)} "
-                "because there were not enough unique cuts in the talk."
+                f"   {len(overlap)} clip(s) go to both Shorts and Reels."
             )
         else:
             print("   Shorts and Reels use different moments of the source video.")

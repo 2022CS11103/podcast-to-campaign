@@ -43,14 +43,12 @@ from config.platform_specs import (
     MOMENT_BLOCK_SECONDS,
     MOMENT_PARALLEL,
     MOMENTS_PER_BLOCK,
-    QUICK_TARGET,
     SCAN_OVERLAP_SECONDS,
     SCAN_WINDOW_SECONDS,
     SLICES_OVER_SECONDS,
     USABLE_SCORE_FLOOR,
     VIDEO_ANALYSIS_ENABLED,
-    largest_video_count,
-    video_clip_demand,
+    clips_wanted,
 )
 from scripts.ai.clip_ranker import clip_is_complete, ranking_score, remove_time_overlap
 from scripts.ai.episode_map import MAP_FILE, build_map, chapter_at, context_for, has_focus, known_times
@@ -127,14 +125,9 @@ def write_progress(**kwargs):
     write_json(PROGRESS_FILE, payload)
 
 
-def clips_needed():
+def clips_needed(quick):
     plan = load_plan(required=False)
-    if plan_is_usable(plan):
-        n = video_clip_demand(plan)
-        largest = largest_video_count(plan)
-        if n > 0:
-            return n, largest
-    return 3, 3
+    return (clips_wanted(plan, quick) if plan_is_usable(plan) else 0) or 3
 
 
 def collect_segments(wav, window_start, duration, model=None):
@@ -321,6 +314,18 @@ def candidate_windows(episode, count, limit_seconds):
     return out
 
 
+def unread_windows(windows, end, shortest):
+    """The stretches between windows already studied, in blocks one call can read."""
+    out, at = [], 0.0
+    for w in [*sorted(windows, key=lambda w: w["start"]), {"start": end, "end": end}]:
+        gap = w["start"] - at
+        if gap >= shortest:
+            parts = max(1, round(gap / MOMENT_BLOCK_SECONDS))
+            out += [{"start": at + gap * k / parts, "end": at + gap * (k + 1) / parts} for k in range(parts)]
+        at = max(at, w["end"])
+    return out
+
+
 def replace_span(units, precise):
     """Swap the quick transcript for the careful one where both exist."""
     if not precise:
@@ -338,10 +343,8 @@ def main():
     duration = video_duration_seconds()
     if duration <= 0:
         duration = 24 * 3600
-    needed, _ = clips_needed()
     quick = load_brand().get("scan_depth") != "thorough"
-    if quick:
-        needed = min(needed, QUICK_TARGET)
+    needed = clips_needed(quick)
     limit = min(float(duration), float(HARD_MAX_SCAN_SECONDS))
     PROGRESS_FILE.unlink(missing_ok=True)
     # Last campaign's comedy/interview verdict must not steer this one.
@@ -498,6 +501,16 @@ def main():
                 stopped_early = studied < len(windows)
                 print(f"  {ready} strong clips for {needed} - {len(windows) - studied} windows not needed.")
                 break
+        if ready < needed and not stop_request():
+            # The map named too few good ones. Read what it passed over before giving up.
+            rest = unread_windows(windows, scanned, clip_length().shortest + 20)
+            if rest:
+                print(f"  {ready} strong clips for {needed} so far - reading {len(rest)} more part(s) of the video")
+            for i in range(0, len(rest), MOMENT_PARALLEL):
+                ready = study(rest[i:i + MOMENT_PARALLEL], MOMENTS_PER_BLOCK)
+                studied += len(rest[i:i + MOMENT_PARALLEL])
+                if ready >= needed or stop_request():
+                    break
     else:
         windows, at = [], 0.0
         while at < scanned:

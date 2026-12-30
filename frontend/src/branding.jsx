@@ -115,7 +115,6 @@ export function EndScreenPreview({
         {secondary ? <span className="end-screen-tag">{secondary}</span> : null}
         {tertiary ? <span className="end-screen-web">{tertiary}</span> : null}
       </div>
-      <small>{duration}s appended after each Short / Reel</small>
     </div>
   );
 }
@@ -135,8 +134,7 @@ export function BrandingFields({
     <div className={`branding-fields ${compact ? "compact" : ""}`}>
       <div className="branding-toggle-row">
         <div>
-          <strong>Burn on-screen captions into Shorts / Reels</strong>
-          <p>Uses Whisper word timing (not Gemini). Great for muted autoplay; turn off for a cleaner look.</p>
+          <strong>Captions on videos</strong>
         </div>
         <button
           type="button"
@@ -150,8 +148,7 @@ export function BrandingFields({
 
       <div className="branding-toggle-row">
         <div>
-          <strong>Add end screen to generated videos</strong>
-          <p>Appends your logo and name after every Short, Reel, and TikTok — not over the clip.</p>
+          <strong>End screen</strong>
         </div>
         <button
           type="button"
@@ -170,7 +167,7 @@ export function BrandingFields({
             {logoSrc ? <img src={logoSrc} alt="" className="logo-thumb" /> : <Image size={26} />}
             <div>
               <strong>{value.logoName || (value.hasLogo ? "Replace logo" : "Upload logo")}</strong>
-              <span>{logoUploading ? "Uploading…" : "PNG, JPG, or WebP. Transparent PNG works best."}</span>
+              <span>{logoUploading ? "Uploading…" : "PNG, JPG or WebP"}</span>
             </div>
             {logoUploading ? <LoaderCircle className="spin" /> : <Upload size={19} />}
             <input
@@ -211,7 +208,6 @@ export function BrandingFields({
             onChange={(e) => update("tagline", e.target.value)}
             placeholder="Learn. Grow. Thrive."
           />
-          <small>Keep this short — long quotes get trimmed on the end screen.</small>
         </label>
         <label className="field">
           <span>CTA</span>

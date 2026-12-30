@@ -32,12 +32,19 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
 from config.clip_length import clip_length
+from config.effects import HOOK_ZOOM
 from config.show_style import load_resolved
-from scripts.video.captions import FONT_DIR, output_words, write_captions
-from scripts.video.cuts import keep_ranges, split_at, words_in
+from scripts.video import broll
+from scripts.video.board import FACE, face_centres, render_board
+from scripts.video.caption_place import place_captions
+from scripts.video.captions import FONT_DIR, caption_moment, captions_drawn, card_box, output_words, topic_of, write_captions, write_mask
+from scripts.video.cuts import keep_ranges, remap_span, split_at, words_in
 from scripts.video.edit_quality import evaluate, summarize
-from scripts.video.recipe import EDITS_FILE, check_length, default_recipe
-from scripts.video.reframe import analyze, plan_shots, probe, video_filter
+from scripts.video.effects import dramatic_pauses, plan_effects, zooms_from
+from scripts.video.recipe import EDITS_FILE, check_length, clean_recipe, default_recipe, save_edit
+from scripts.video.reframe import analyze, plan_shots, probe, settle_filter, video_filter
+from scripts.video.romanize import romanize
+from scripts.video.sfx import build_bed, find_track
 from utils.brand_settings import load_brand
 
 OUTPUT = PROJECT_ROOT / "output"
@@ -45,7 +52,7 @@ SHORTS_DIR = OUTPUT / "final_shorts"
 SUBTITLE_DIR = OUTPUT / "subtitles"
 AUDIO_RATE = 48000
 JUMP_ZOOM = 1.10  # alternate framing across a jump cut so it reads as an angle change
-GRADE = "eq=contrast=1.04:saturation=1.08"
+GRADE = "eq=contrast=1.06:saturation=1.12"
 
 
 def load_json(path: Path, default=None):
@@ -129,54 +136,81 @@ def write_wav(samples, dest):
         wav.writeframes((np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes())
 
 
-def zoom_plan(recipe, plan, ranges, start, end):
-    """Director punch-ins, plus a framing change on every other jump cut."""
-    if not recipe.get("zooms"):
-        return []
-    zooms = []
-    for punch in (plan or {}).get("punch_ins") or []:
-        try:
-            at, dur = float(punch["at_src"]), float(punch.get("duration") or 0.8)
-            zoom = min(1.28, max(1.05, float(punch.get("zoom") or 1.15)))
-        except (KeyError, TypeError, ValueError):
-            continue
-        if start <= at < end:
-            zooms.append({"start": at, "end": at + max(0.9, dur), "zoom": zoom})
-    for i, (a, b) in enumerate(ranges):
-        if i % 2 == 1:
-            zooms.append({"start": a, "end": b, "zoom": JUMP_ZOOM})
-    return zooms
+def cut_ranges(recipe, words, plan=None, audio=None, show=None):
+    """What survives the cut. The editor's preview and the renderer both ask here."""
+    show = show or load_resolved()
+    start, end = float(recipe["start"]), float(recipe["end"])
+    return keep_ranges(
+        words, start, end,
+        level=recipe["cut_level"], removed=recipe.get("removed"),
+        drop_fillers=recipe.get("drop_fillers", True),
+        audio=audio.mean(axis=1) if audio is not None else None, rate=AUDIO_RATE, origin=start,
+        keep_tail=bool(show.get("keep_reactions")),
+        hold=dramatic_pauses(plan) if recipe.get("effects", "full") != "off" else (),
+    )
+
+
+def _with_footage(recipe, plan, words, ranges):
+    """Plan the effects, then again without any B-roll that could not be found."""
+    missing = set()
+    ready = bool(recipe.get("broll") and broll.api_key())
+    while True:
+        events = plan_effects(recipe, plan, words, ranges, ready, missing)
+        for event in events:
+            if event["type"] == "broll" and not event["hidden"]:
+                event["footage"] = broll.fetch(event["query"], event["seconds"])
+        failed = {e["id"] for e in events if e["type"] == "broll" and not e["hidden"] and not e["footage"]}
+        if not failed:
+            return events
+        missing |= failed
 
 
 def build_timeline(source, recipe, segments, info, plan=None, analysis=None, audio=None, show=None):
-    """Everything about the cut except the pixels."""
+    """Everything about the cut except the pixels: words, picture pieces, effects."""
     start, end = float(recipe["start"]), float(recipe["end"])
     if info.get("duration"):
         end = min(end, info["duration"])
+    recipe = {**recipe, "end": end}
     words = words_in(segments, start, end)
-    mono = audio.mean(axis=1) if audio is not None else None
-    show = show or load_resolved()
-    ranges = keep_ranges(
-        words, start, end,
-        level=recipe["cut_level"],
-        removed=recipe.get("removed"),
-        drop_fillers=recipe.get("drop_fillers", True),
-        audio=mono, rate=AUDIO_RATE, origin=start,
-        keep_tail=bool(show.get("keep_reactions")),
-    )
+    ranges = cut_ranges(recipe, words, plan, audio, show)
+    events = _with_footage(recipe, plan, words, ranges)
     analysis = analysis if analysis is not None else analyze(source, start, end, info)
     shots = plan_shots(analysis, start, end, info, recipe["layout"])
-    pieces = split_at(
-        ranges, shots, zoom_plan(recipe, plan, ranges, start, end), output_fps(info)
-    )
-    return words, pieces
+    fps = output_fps(info)
+    zooms = zooms_from(events, ranges, JUMP_ZOOM) if recipe.get("zooms") else []
+    pieces = split_at(ranges, shots, zooms, fps)
+    # A slide shown in full is never zoomed, so a punch there would be a sound with no picture.
+    events = [e for e in events if e["type"] != "punch"
+              or next((s for s in shots if s["start"] <= e["src"] < s["end"]), shots[-1])["layout"] != "fit"]
+    # Pieces are whole frames, so an effect moves with its word by a few milliseconds.
+    spans = [{"src_start": a, "src_end": b} for a, b in ranges]
+    for event in events:
+        ideal = remap_span(event["src"], event["src"] + 0.05, spans)[0]
+        real = remap_span(event["src"], event["src"] + 0.05, pieces)[0]
+        if ideal is not None and real is not None:
+            event["at"] = round(event["at"] + real - ideal, 3)
+    clock = 0.0
+    for piece in pieces:
+        if recipe.get("zooms") and recipe.get("effects", "full") != "off" \
+                and clock < HOOK_ZOOM[1] and piece["shot"]["layout"] != "fit":
+            piece["settle"] = clock
+        clock += piece["frames"] / fps
+    return words, pieces, [e for e in events if not e["hidden"]]
 
 
-def _render_piece(source, piece, info, fps, dest):
+def _look(recipe, layout):
+    # Darkened corners would dirty the edges of a slide.
+    dark = recipe.get("effects", "full") != "off" and layout != "fit"
+    return GRADE + (",vignette=PI/5:dither=0" if dark else "")
+
+
+def _render_piece(source, piece, info, fps, look, dest):
+    settle = f",{settle_filter(piece['settle'], fps, *HOOK_ZOOM)}" if "settle" in piece else ""
     # tpad covers a source whose last frame lands a hair before its last sample.
     graph = (
         video_filter(piece["shot"], info, piece["src_start"], piece["src_end"], piece["zoom"])
-        + f",{GRADE},fps={fps:.5f},tpad=stop_mode=clone:stop_duration=1,setsar=1,format=yuv420p[v]"
+        + f",fps={fps:.5f}{settle},{look},tpad=stop_mode=clone:stop_duration=1,"
+        "setsar=1,format=yuv420p[v]"
     )
     _ffmpeg([
         "-ss", f"{piece['src_start']:.4f}", "-t", f"{piece['src_end'] - piece['src_start'] + 0.2:.4f}",
@@ -187,6 +221,101 @@ def _render_piece(source, piece, info, fps, dest):
     ])
 
 
+def _faces(event, pieces):
+    """(x, y, size) squares around the speakers. Empty when the framing changes mid-board."""
+    clock, layouts = 0.0, set()
+    for piece in pieces:
+        end = clock + piece["src_end"] - piece["src_start"]
+        if clock < event["at"] + event["seconds"] and end > event["at"]:
+            layouts.add(piece["shot"]["layout"])
+        clock = end
+    if layouts == {"follow"}:
+        return [(180, 370, 720)]
+    if layouts == {"split"}:
+        return [(210, 60, 660), (210, 1020, 660)]
+    return []
+
+
+def _overlay_graph(events, pieces, fps, look, first_input, work):
+    """ffmpeg inputs and filters for footage, frosted cards and the sketch board, under the captions."""
+    inputs, graph, last, n = [], [], "0:v", first_input
+    for k, event in enumerate(events):
+        at, dur = event["at"], event["seconds"]
+        shown = f"enable='between(t,{at:.3f},{at + dur:.3f})'"
+        if event["type"] == "broll":
+            inputs += ["-t", f"{dur + 0.2:.3f}", "-i", event["footage"]["path"]]
+            graph.append(
+                f"[{n}:v]setpts=PTS-STARTPTS+{at:.3f}/TB,fps={fps:.5f},"
+                f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,{look}[o{k}]"
+            )
+            graph.append(f"[{last}][o{k}]overlay=0:0:eof_action=pass:{shown}[v{k}]")
+        elif event["type"] == "stat":
+            x, y, w, h = card_box(event, pieces)
+            write_mask(work / "card.png", w, h)
+            inputs += ["-loop", "1", "-framerate", f"{fps:.5f}", "-i", str(work / "card.png")]
+            # The blur arrives as the card finishes its bounce.
+            ready = f"enable='between(t,{at + 0.07:.3f},{at + dur - 0.05:.3f})'"
+            graph.append(
+                f"[{last}]split[m{k}][c{k}];[c{k}]crop={w}:{h}:{x}:{y},gblur=sigma=20:{shown},"
+                f"eq=brightness=-0.10,format=yuva420p[g{k}];[{n}:v]format=gray[k{k}];"
+                f"[g{k}][k{k}]alphamerge[o{k}];[m{k}][o{k}]overlay={x}:{y}:eof_action=pass:{ready}[v{k}]"
+            )
+        elif event["type"] == "board":
+            faces = _faces(event, pieces)
+            size = FACE["size"]
+            render_board(event["items"], dur, fps, work / f"board{k}.mp4", faces=len(faces))
+            inputs += ["-i", f"board{k}.mp4"]
+            graph.append(
+                f"[{last}]split={len(faces) + 1}[m{k}]" + "".join(f"[f{k}{j}]" for j in range(len(faces)))
+                + f";[{n}:v]format=yuva420p,fade=in:d=0.15:alpha=1,fade=out:st={dur - 0.2:.3f}:d=0.2:alpha=1,"
+                f"setpts=PTS-STARTPTS+{at:.3f}/TB[o{k}];[m{k}][o{k}]overlay=0:0:eof_action=pass:{shown}[b{k}0]"
+            )
+            if faces:
+                write_mask(work / f"face{k}.png", size, size, size // 2)
+            for j, (box, x) in enumerate(zip(faces, face_centres(len(faces)))):
+                n += 1
+                inputs += ["-loop", "1", "-framerate", f"{fps:.5f}", "-i", f"face{k}.png"]
+                # The speaker keeps talking in a circle, so the board never feels like a slide.
+                ready = f"enable='between(t,{at + 0.1:.3f},{at + dur - 0.1:.3f})'"
+                graph.append(
+                    f"[f{k}{j}]crop={box[2]}:{box[2]}:{box[0]}:{box[1]},scale={size}:{size}:flags=bilinear,format=yuva420p[p{k}{j}];"
+                    f"[{n}:v]format=gray[q{k}{j}];[p{k}{j}][q{k}{j}]alphamerge[r{k}{j}];"
+                    f"[b{k}{j}][r{k}{j}]overlay={x - size // 2}:{FACE['y']}:eof_action=pass:{ready}[b{k}{j + 1}]"
+                )
+            graph.append(f"[b{k}{len(faces)}]null[v{k}]")
+        else:
+            continue
+        last, n = f"v{k}", n + 1
+    return inputs, graph, last
+
+
+def _sounds(events, recipe):
+    if not recipe.get("sfx") or recipe.get("effects", "full") == "off":
+        return []
+    return [("whoosh", 0.25), *((e["sound"], e["at"]) for e in events if e.get("sound")),
+            *(("chalk", e["at"] + p["t"]) for e in events if e["type"] == "board" for p in e["items"])]
+
+
+def _music(recipe, plan, seconds):
+    if not recipe.get("music") or recipe.get("effects", "full") == "off":
+        return None
+    track = find_track((plan or {}).get("goal"), seed=float(recipe["start"]))
+    return read_audio(track, 0, seconds + 1) if track else None
+
+
+def _silences(plan, words, pieces):
+    """Where a dramatic pause ended up in the finished clip."""
+    out = []
+    for t in dramatic_pauses(plan):
+        for a, b in zip(words, words[1:]):
+            if b["start"] - a["end"] > 0.3 and a["end"] - 0.4 <= t <= b["start"] + 0.4:
+                p, q = remap_span(a["start"], a["end"], pieces)[1], remap_span(b["start"], b["end"], pieces)[0]
+                if p is not None and q is not None and q > p:
+                    out.append((p, q))
+                break
+    return out
+
+
 def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None):
     """Render one clip. Writes `dest` only when the whole render worked."""
     source, dest = Path(source), Path(dest)
@@ -194,7 +323,7 @@ def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None
     fps = output_fps(info)
     start = float(recipe["start"])
     audio = read_audio(source, start, float(recipe["end"])) if info["has_audio"] else None
-    words, pieces = build_timeline(source, recipe, segments, info, plan, audio=audio)
+    words, pieces, events = build_timeline(source, recipe, segments, info, plan, audio=audio)
     seconds = sum(p["src_end"] - p["src_start"] for p in pieces)
     check_length(seconds)
 
@@ -203,28 +332,51 @@ def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None
         work = Path(tmp)
         paths = [work / f"p{i:03d}.mp4" for i in range(len(pieces))]
         with ThreadPoolExecutor(max_workers=min(3, os.cpu_count() or 1)) as pool:
-            list(pool.map(lambda job: _render_piece(source, job[0], info, fps, job[1]), zip(pieces, paths)))
+            list(pool.map(
+                lambda job: _render_piece(source, job[0], info, fps, _look(recipe, job[0]["shot"]["layout"]), job[1]),
+                zip(pieces, paths),
+            ))
         (work / "list.txt").write_text("".join(f"file {p.name}\n" for p in paths), encoding="utf-8")
 
         track = splice_audio(audio, pieces, start) if audio is not None \
             else np.zeros((int(seconds * AUDIO_RATE), 2), dtype=np.float32)
         write_wav(track, work / "audio.wav")
+        shown = output_words(words, pieces, recipe.get("fixes"), recipe.get("roman", True))
+        bed = build_bed(
+            len(track), AUDIO_RATE, _sounds(events, recipe), _music(recipe, plan, seconds),
+            [(w["start"], w["end"]) for w in shown], _silences(plan, words, pieces),
+        )
+        write_wav(bed, work / "bed.wav")
 
+        topic = recipe.get("caption_topic") or "auto"
+        if topic == "auto":
+            topic = topic_of(plan, shown)
         cues = write_captions(
-            output_words(words, pieces, recipe.get("fixes")), pieces, work / "captions.ass",
+            shown, pieces, work / "captions.ass",
             style=recipe["caption_style"], accent=recipe["accent"],
-            title=recipe.get("title") or "", show_words=recipe["captions"],
+            title=romanize(recipe.get("title")) if recipe.get("roman", True) else recipe.get("title") or "", show_words=recipe["captions"],
+            power=(plan or {}).get("emphasize"), cards=[e for e in events if e["type"] == "stat"],
+            boards=[e for e in events if e["type"] == "board"], size=recipe.get("caption_size", "medium"),
+            topic=topic,
+            places=place_captions(pieces, paths) if recipe["captions"] else None,
         )
         # Relative names on purpose: a Windows drive letter breaks this filter.
         shutil.copytree(FONT_DIR, work / "fonts")
+        inputs, graph, last = _overlay_graph(events, pieces, fps, _look(recipe, "follow"), 3, work)
         loud = "highpass=f=70,acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120:makeup=2," \
                "loudnorm=I=-14:TP=-1.5:LRA=9,"
         # loudnorm turns digital silence into NaN, so leave silent tracks alone.
-        chain = (loud if np.abs(track).max(initial=0) > 1e-4 else "") + f"aresample={AUDIO_RATE}"
+        voice = loud if np.abs(track).max(initial=0) > 1e-4 else ""
+        graph += [
+            f"[{last}]ass=captions.ass:fontsdir=fonts,format=yuv420p[vout]",
+            f"[1:a]{voice}aresample={AUDIO_RATE}[voice]",
+            # The voice is levelled first: mixing before would let a whoosh turn it down.
+            f"[voice][2:a]amix=inputs=2:duration=first:normalize=0,"
+            f"alimiter=limit=0.84:level=false,aresample={AUDIO_RATE}[aout]",
+        ]
         _ffmpeg([
-            "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "audio.wav",
-            "-map", "0:v", "-map", "1:a",
-            "-vf", "ass=captions.ass:fontsdir=fonts", "-af", chain,
+            "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "audio.wav", "-i", "bed.wav", *inputs,
+            "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
             "-t", f"{seconds:.4f}", "-movflags", "+faststart", "final.mp4",
@@ -237,11 +389,15 @@ def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None
         staged = dest.with_name(f".{dest.stem}.tmp.mp4")
         shutil.copy2(work / "final.mp4", staged)
         staged.replace(dest)
+    kinds = [e["type"] for e in events]
     return {
         "seconds": round(seconds, 2),
         "shots": len(pieces),
         "cues": len(cues) if recipe["captions"] else 0,
+        "topic": topic,
         "layouts": sorted({p["shot"]["layout"] for p in pieces}),
+        "effects": {k: kinds.count(k) for k in ("punch", "stat", "board", "broll") if k in kinds},
+        "footage": [{"by": e["footage"]["by"], "url": e["footage"]["url"]} for e in events if e["type"] == "broll"],
         "removed_seconds": round(float(recipe["end"]) - start - seconds, 2),
     }
 
@@ -261,13 +417,13 @@ def render_checked(source, recipe, segments, dest, subtitle, plan=None, info=Non
         raise  # a bad edit, not a bad render: tell the person instead
     except Exception as exc:
         problem = str(exc)[-300:]
-    _say(f"    first render failed ({problem}) - retrying full frame, no jump cuts")
-    safe = {**recipe, "layout": "fit", "cut_level": "off", "zooms": False}
+    _say(f"    first render failed ({problem}) - retrying full frame, no jump cuts or effects")
+    safe = {**recipe, "layout": "fit", "cut_level": "off", "zooms": False, "effects": "off"}
     done, report = attempt(safe)
     return {**done, "fallback": True, "error": problem}, report, safe
 
 
-def keep_minimum(source, recipe, segments, info):
+def keep_minimum(source, recipe, segments, info, plan=None):
     """Give pauses back when trimming them would leave a talk too short."""
     wanted = clip_length().finished
     start, end = float(recipe["start"]), float(recipe["end"])
@@ -275,11 +431,7 @@ def keep_minimum(source, recipe, segments, info):
         return recipe
     audio = read_audio(source, start, end) if info["has_audio"] else None
     for level in (recipe["cut_level"], "natural", "off"):
-        ranges = keep_ranges(
-            words_in(segments, start, end), start, end, level=level,
-            removed=recipe.get("removed"), drop_fillers=recipe.get("drop_fillers", True),
-            audio=audio.mean(axis=1) if audio is not None else None, rate=AUDIO_RATE, origin=start,
-        )
+        ranges = cut_ranges({**recipe, "cut_level": level}, words_in(segments, start, end), plan, audio)
         if sum(b - a for a, b in ranges) >= wanted:
             return {**recipe, "cut_level": level}
     return {**recipe, "cut_level": "off"}
@@ -311,7 +463,8 @@ def cap_to_plan(clips):
     return clips
 
 
-def run_edits(source: Path):
+def run_edits(source: Path, saved=None, captions=None):
+    """Render every clip. `saved` holds the creator's own edits to keep, by clip number."""
     source = Path(source)
     if not source.is_absolute():
         source = PROJECT_ROOT / source
@@ -325,7 +478,10 @@ def run_edits(source: Path):
         raise RuntimeError("No clips to edit. clips.json is empty.")
     segments = (load_json(OUTPUT / "transcript.json") or {}).get("segments") or []
     show = load_resolved()
-    captions = load_brand().get("on_screen_captions_enabled", True)
+    if captions is None:
+        captions = load_brand().get("on_screen_captions_enabled", True)
+    if not captions:
+        _say("WARNING: captions are OFF in your brand settings, so these videos will have none.")
     info = probe(source)
     EDITS_FILE.unlink(missing_ok=True)  # manual edits belong to the previous campaign
     _say(f"Editing {len(clips)} clips from {source.name}  [{show.get('id')}, {info['width']}x{info['height']}]")
@@ -335,7 +491,14 @@ def run_edits(source: Path):
     def edit_one(job):
         i, clip = job
         plan = plans.get(i) or {}
-        recipe = keep_minimum(source, default_recipe(clip, plan, show, captions), segments, info)
+        recipe = keep_minimum(source, default_recipe(clip, plan, show, captions), segments, info, plan)
+        kept = (saved or {}).get(str(i))
+        if kept:
+            try:
+                recipe = clean_recipe({**recipe, **kept, "captions": captions}, recipe)
+                save_edit(i, recipe)
+            except ValueError as exc:
+                _say(f"  short_{i}: your saved edit no longer fits, using the automatic one ({exc})")
         row, report = {"index": i, "chunk_id": clip.get("chunk_id")}, None
         try:
             done, report, recipe = render_checked(
@@ -347,9 +510,17 @@ def run_edits(source: Path):
                 "quality_score": report["score"], "quality_passed": report["passed"], **done,
             })
             report = {**report, "index": i}
+            if recipe["captions"] and not done["cues"]:
+                _say(f"  WARNING: short_{i}.mp4 has no captions because no speech was found in its transcript.")
+            if recipe["captions"] and done["cues"]:
+                srt = (SUBTITLE_DIR / f"short_{i}.srt").read_text(encoding="utf-8")
+                row["captions_drawn"] = captions_drawn(SUBTITLE_DIR / f"short_{i}.ass", caption_moment(srt))
+                if not row["captions_drawn"]:
+                    _say(f"  WARNING: ffmpeg on this computer did not draw the captions of short_{i}.mp4.")
             _say(
                 f"  short_{i}.mp4  {done['seconds']:.1f}s  {done['shots']} shots  "
-                f"{'+'.join(done['layouts'])}  {done['cues']} cues  quality {report['score']}/100"
+                f"{'+'.join(done['layouts'])}  {done['cues']} cues ({done['topic']} look)  "
+                f"{' '.join(f'{n} {k}' for k, n in done['effects'].items()) or 'no effects'}  quality {report['score']}/100"
                 + (f"  issues: {', '.join(report['failures'])}" if report["failures"] else "")
             )
         except Exception as exc:

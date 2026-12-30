@@ -63,7 +63,7 @@ CAPTION = {
     "min_cue_seconds": 0.28,
     "max_cue_seconds": 1.65,
     "hook_hold_seconds": 1.25,
-    "emphasize_max": 4,
+    "emphasize_max": 10,
 }
 
 # Filler tokens the executor may jump-cut out of the dialogue.

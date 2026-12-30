@@ -28,13 +28,34 @@ const PACE = [
   { id: "natural", label: "Natural", hint: "Trims long pauses, keeps the breathing room" },
   { id: "tight", label: "Fast", hint: "Cuts nearly every gap between words" },
 ];
+const EFFECTS = [
+  { id: "off", label: "Off", hint: "Just the cut. No zooms on key lines, cards, sketch board or sounds" },
+  { id: "light", label: "Light", hint: "A few changes. Good for serious talks" },
+  { id: "full", label: "Full", hint: "Something changes every 3 to 5 seconds" },
+];
+const EFFECT_NAMES = { punch: "Zoom", stat: "Number card", board: "Sketch board", broll: "Stock video" };
+const CAPTION_LOOKS = [
+  { id: "auto", label: "Auto", hint: "Picks the font and colour from what the clip is about" },
+  { id: "money", label: "Money", color: "#FFC53D" },
+  { id: "power", label: "Motivation", color: "#FF8A1F" },
+  { id: "smart", label: "Tech", color: "#5CC8FF" },
+  { id: "emotional", label: "Emotional", color: "#FFB3C7" },
+  { id: "fun", label: "Fun", color: "#FF7BDD" },
+  { id: "story", label: "Story", color: "#FFB86B" },
+];
+const CAPTION_SIZES = [
+  { id: "small", label: "Small" },
+  { id: "medium", label: "Medium" },
+  { id: "large", label: "Large" },
+];
 const CAPTION_STYLES = [
+  { id: "kinetic", label: "Word by word" },
   { id: "bold", label: "Bold" },
   { id: "clean", label: "Clean" },
   { id: "single", label: "One word" },
 ];
 const ACCENTS = [
-  ["#FFD60A", "Yellow"],
+  ["#FACC15", "Yellow"],
   ["#FF9500", "Orange"],
   ["#34E07A", "Green"],
   ["#4CC9FF", "Blue"],
@@ -75,16 +96,17 @@ function mergeRanges(removed) {
 }
 
 function Choices({ label, options, value, onChange }) {
-  const active = options.find((option) => option.id === value);
+  const labelId = `ed-${label.replace(/\W+/g, "-")}`;
   return (
     <div className="ed-field">
-      <span className="ed-label" id={`ed-${label}`}>{label}</span>
-      <div className="ed-choices" role="radiogroup" aria-labelledby={`ed-${label}`}>
+      <span className="ed-label" id={labelId}>{label}</span>
+      <div className="ed-choices" role="radiogroup" aria-labelledby={labelId}>
         {options.map((option) => (
           <button
             type="button"
             role="radio"
             aria-checked={option.id === value}
+            title={option.hint}
             key={option.id}
             onClick={() => onChange(option.id)}
           >
@@ -92,7 +114,6 @@ function Choices({ label, options, value, onChange }) {
           </button>
         ))}
       </div>
-      {active?.hint ? <small>{active.hint}</small> : null}
     </div>
   );
 }
@@ -429,11 +450,10 @@ export function EditorPage({ AppShell, PageHeading, Notice }) {
   if (clips && !clips.length) {
     return (
       <AppShell flow={false}>
-        <PageHeading title="Clip editor" description="Trim, reframe and recaption your clips." />
+        <PageHeading title="Clip editor" />
         {error ? <Notice>{error}</Notice> : null}
         <section className="panel empty-state">
           <h2>No clips to edit yet</h2>
-          <p>Generate a campaign first. Its clips open here, ready to adjust.</p>
           <button className="primary-button" onClick={() => navigate("/campaign")}>Start a campaign</button>
         </section>
       </AppShell>
@@ -444,7 +464,6 @@ export function EditorPage({ AppShell, PageHeading, Notice }) {
     <AppShell flow={false}>
       <PageHeading
         title="Clip editor"
-        description="Edit the words and the video follows."
         aside={(
           <div className="heading-actions">
             <button className="secondary-button" onClick={undo} disabled={!past.length || rendering}>
@@ -518,15 +537,18 @@ export function EditorPage({ AppShell, PageHeading, Notice }) {
               )}
               {rendering ? <div className="ed-busy"><LoaderCircle className="spin" /><span>Rendering your changes</span></div> : null}
             </div>
-            <p className="ed-caption">
-              {mode === "cut"
-                ? "Plays your cuts instantly. Framing and captions appear once rendered."
-                : dirty ? "This is the last rendered version." : "This is what gets published."}
-            </p>
+            {mode === "cut" || dirty ? <p className="ed-caption">{mode === "cut" ? "Quick preview" : "Last rendered version"}</p> : null}
+            {clip.footage.length ? (
+              <p className="ed-caption">
+                Stock video from <a href="https://www.pexels.com" target="_blank" rel="noreferrer">Pexels</a>:{" "}
+                {clip.footage.map((shot, i) => (
+                  <span key={shot.url}>{i ? ", " : ""}<a href={shot.url} target="_blank" rel="noreferrer">{shot.by}</a></span>
+                ))}. Credit them in your post when you can.
+              </p>
+            ) : null}
             <details className="ed-why" open>
               <summary>Why this moment</summary>
               {clip.reason ? <p>{clip.reason}</p> : null}
-              {clip.type === "yours" ? <p>You made this clip.</p> : null}
               {Object.entries(SCORE_LABELS).filter(([key]) => clip.scores[key] != null).map(([key, label]) => (
                 <div className="ed-score" key={key}>
                   <span>{label}</span>
@@ -584,7 +606,7 @@ export function EditorPage({ AppShell, PageHeading, Notice }) {
                   <button onClick={() => { setSelection(null); seek(chosen[0].start); }}><Play size={15} /> Go to</button>
                 </>
               ) : (
-                <p>Select words to cut them, or to move the start and end.</p>
+                <p>Select words to edit</p>
               )}
             </div>
             <div
@@ -661,22 +683,68 @@ export function EditorPage({ AppShell, PageHeading, Notice }) {
                   onFocus={() => change({}, true)}
                   onChange={(e) => change({ title: e.target.value }, false)}
                 />
-                <small>Shown for the first few seconds. Leave empty for none.</small>
               </div>
               <Choices label="Framing" options={FRAMING} value={recipe.layout} onChange={(layout) => change({ layout })} />
               <Choices label="Pauses" options={PACE} value={recipe.cut_level} onChange={(cut_level) => change({ cut_level })} />
               <Switch label="Cut “um” and “uh”" checked={recipe.drop_fillers} onChange={(drop_fillers) => change({ drop_fillers })} />
               <Switch label="Punch-in zooms" checked={recipe.zooms} onChange={(zooms) => change({ zooms })} />
               <hr />
+              <Choices label="Effects" options={EFFECTS} value={recipe.effects} onChange={(effects) => change({ effects })} />
+              {recipe.effects !== "off" ? (
+                <>
+                  <Switch label="Number cards and sketch board" checked={recipe.graphics} onChange={(graphics) => change({ graphics })} />
+                  <Switch label="Sound effects" checked={recipe.sfx} onChange={(sfx) => change({ sfx })} />
+                  {clip.has_music
+                    ? <Switch label="Background music" checked={recipe.music} onChange={(music) => change({ music })} />
+                    : <p className="ed-setup">For background music, put your own tracks in the <code>assets/music</code> folder.</p>}
+                  {clip.has_broll
+                    ? <Switch label="Stock video" checked={recipe.broll} onChange={(broll) => change({ broll })} />
+                    : <p className="ed-setup">For stock video, add a free <code>PEXELS_API_KEY</code> to your <code>.env</code> file.</p>}
+                  {preview?.effects?.length ? (
+                    <details className="ed-events">
+                      <summary>{preview.effects.filter((e) => !e.hidden).length} effects in this clip</summary>
+                      <ul>
+                        {preview.effects.map((event) => (
+                          <li key={event.id}>
+                            <button type="button" className="ed-event-time" onClick={() => seek(event.src)} aria-label={`Go to ${clock(event.at)}`}>{clock(event.at)}</button>
+                            <label>
+                              <span>{EFFECT_NAMES[event.type]}<small>{event.label}</small></span>
+                              <input
+                                type="checkbox"
+                                checked={!event.hidden}
+                                onChange={(e) => change({
+                                  hidden: e.target.checked
+                                    ? recipe.hidden.filter((id) => id !== event.id)
+                                    : [...recipe.hidden, event.id],
+                                })}
+                              />
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                </>
+              ) : null}
+              <hr />
               <Switch label="Captions" checked={recipe.captions} onChange={(captions) => change({ captions })} />
               {recipe.captions ? (
                 <>
+                  {clip.has_hindi ? <Switch label="Hindi in English letters" checked={recipe.roman} onChange={(roman) => change({ roman })} /> : null}
                   <Choices label="Caption style" options={CAPTION_STYLES} value={recipe.caption_style} onChange={(caption_style) => change({ caption_style })} />
+                  <Choices label="Caption size" options={CAPTION_SIZES} value={recipe.caption_size} onChange={(caption_size) => change({ caption_size })} />
+                  {recipe.caption_style === "kinetic" ? (
+                    <>
+                      <Choices label="Key word look" options={CAPTION_LOOKS} value={recipe.caption_topic} onChange={(caption_topic) => change({ caption_topic })} />
+                    </>
+                  ) : null}
                   <div className={`ed-sample ${recipe.caption_style}`} aria-hidden="true">
                     <Captions size={15} />
                     {recipe.caption_style === "single"
                       ? <b style={{ color: recipe.accent }}>word</b>
-                      : <span>every <b style={{ color: recipe.accent }}>word</b> lands</span>}
+                      : recipe.caption_style === "kinetic"
+                        ? <span>every <span style={{ color: recipe.accent }}>word</span> <b className="big" style={{ color: CAPTION_LOOKS.find((l) => l.id === recipe.caption_topic)?.color || "#FFC53D" }}>LANDS</b></span>
+                        : <span>every <b style={{ color: recipe.accent }}>word</b> lands</span>}
                   </div>
                   <div className="ed-field">
                     <span className="ed-label">Highlight colour</span>

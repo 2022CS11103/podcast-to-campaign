@@ -9,47 +9,38 @@ export const PROCESSING_STEPS = [
   {
     id: "video",
     label: "Analyzing your podcast",
-    description: "Locking the source so the original never gets overwritten.",
   },
   {
     id: "transcript",
     label: "Listening for interesting moments",
-    description: "Finding the lines a viewer would actually stop for.",
   },
   {
     id: "highlight",
     label: "Identifying standout clips",
-    description: "Keeping the hooks, payoffs, and educational segments.",
   },
   {
     id: "ranking",
     label: "Finding potential Shorts",
-    description: "Different openings for Shorts, Reels, and posts.",
   },
   {
     id: "editing",
     label: "Editing and adapting clips",
-    description: "Stitch, reframe, captions, and motion — a first draft you can ship.",
   },
   {
     id: "routing",
     label: "Fitting every platform",
-    description: "Length, framing, and brand end screen matched to each channel.",
   },
   {
     id: "marketing",
     label: "Writing posts for each channel",
-    description: "Hooks, captions, and CTAs rewritten per platform — not copy-pasted.",
   },
   {
     id: "planning",
     label: "Building your 30-day content strategy",
-    description: "Each piece gets a date. You can pause a platform any time.",
   },
   {
     id: "packaging",
     label: "Packaging the campaign",
-    description: "Drafts ready for human approval — nothing posts until you review.",
   },
 ];
 

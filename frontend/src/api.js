@@ -63,6 +63,7 @@ export const creatorApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  activeJob: () => apiFetch("/jobs/active"),
   status: (jobId) => apiFetch(`/status/${jobId}`),
   board: () => apiFetch("/campaign-board"),
   recommendPlan: (brandContext) =>
@@ -137,6 +138,8 @@ export const creatorApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  captions: () => apiFetch("/editor/captions"),
+  addCaptions: () => apiFetch("/editor/captions", { method: "POST" }),
   clips: () => apiFetch("/editor/clips"),
   insights: () => apiFetch("/editor/insights"),
   createClip: (payload) => apiFetch("/editor/clips", { method: "POST", body: JSON.stringify(payload) }),

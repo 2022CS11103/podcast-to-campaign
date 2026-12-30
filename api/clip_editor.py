@@ -16,10 +16,13 @@ from fastapi.responses import FileResponse
 from api.job_manager import job_manager
 from config.platform_specs import MASTER_CLIP_MAX_SECONDS
 from config.show_style import load_resolved
+from scripts.ai.caption_words import check_clips, is_checked
 from scripts.ai.episode_map import chapter_at, load_map
 from scripts.video import edit_executor as editor
 from scripts.video.brand_end_screen import append_end_screen
-from scripts.video.cuts import keep_ranges, words_in
+from scripts.video.broll import api_key
+from scripts.video.cuts import words_in
+from scripts.video.effects import plan_effects, summary
 from scripts.video.recipe import (
     MIN_SECONDS,
     EDITOR_SLACK_SECONDS,
@@ -30,7 +33,10 @@ from scripts.video.recipe import (
     save_edit,
 )
 from scripts.video.reframe import probe
-from utils.brand_settings import load_brand
+from scripts.video.romanize import FOREIGN
+from scripts.video.sfx import has_music
+from utils.brand_settings import load_brand, merge_and_save
+from utils.ready_folder import build as build_ready_folder
 
 router = APIRouter(prefix="/editor", tags=["clip editor"])
 
@@ -42,6 +48,7 @@ MAX_CLIPS = 40
 
 _lock = threading.Lock()
 _renders: dict[int, dict] = {}
+_captioning = {"running": False, "done": 0, "planned": 0, "current": None, "error": "", "step": ""}
 
 
 def _execution():
@@ -232,7 +239,7 @@ def source_video():
 
 @router.get("/clips/{index}")
 def get_clip(index: int):
-    data, _row, clip, _plan, ai, recipe = _clip(index)
+    data, row, clip, _plan, ai, recipe = _clip(index)
     source = _source(data)
     length = probe(source)["duration"]
     lo = max(0.0, min(recipe["start"], ai["start"]) - EDITOR_SLACK_SECONDS)
@@ -271,30 +278,31 @@ def get_clip(index: int):
         "ai_recipe": ai,
         "play_url": _play_url(index),
         "render": _renders.get(index),
+        # What the creator has set up: stock footage key, own music files.
+        "has_broll": bool(api_key()),
+        "has_music": has_music(),
+        "has_hindi": any(FOREIGN.search(w["text"]) for line in lines for w in line),
+        "footage": row.get("footage") or [],
     }
 
 
 @router.post("/clips/{index}/preview")
 def preview(index: int, recipe: dict = Body(...)):
     """Exactly which parts of the source survive, without rendering anything."""
-    data, _row, _clip_row, _plan, ai, _current = _clip(index)
+    data, _row, _clip_row, plan, ai, _current = _clip(index)
     source = _source(data)
     r = _checked(recipe, ai, source)
     audio = editor.read_audio(source, r["start"], r["end"])
-    ranges = keep_ranges(
-        words_in(_segments(), r["start"], r["end"]), r["start"], r["end"],
-        level=r["cut_level"], removed=r["removed"], drop_fillers=r["drop_fillers"],
-        audio=audio.mean(axis=1) if audio is not None else None,
-        rate=editor.AUDIO_RATE, origin=r["start"],
-        keep_tail=bool(load_resolved().get("keep_reactions")),
-    )
+    words = words_in(_segments(), r["start"], r["end"])
+    ranges = editor.cut_ranges(r, words, plan, audio)
+    events = plan_effects(r, plan, words, ranges, broll_ready=bool(r["broll"] and api_key()))
     seconds = sum(b - a for a, b in ranges)
     warning = None
     try:
         check_length(seconds)
     except ValueError as exc:
         warning = str(exc)
-    return {"ranges": ranges, "seconds": round(seconds, 2), "warning": warning}
+    return {"ranges": ranges, "seconds": round(seconds, 2), "warning": warning, "effects": summary(events)}
 
 
 def _publish(index, clip, rendered, seconds):
@@ -324,6 +332,14 @@ def _publish(index, clip, rendered, seconds):
 
 
 def _render(index, data, clip, plan, recipe, source):
+    try:
+        _render_one(index, data, clip, plan, recipe, source)
+    finally:
+        _lock.release()
+
+
+def _render_one(index, data, clip, plan, recipe, source):
+    """Render and publish one clip. The caller holds the lock."""
     state = _renders[index]
     try:
         WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -344,6 +360,16 @@ def _render(index, data, clip, plan, recipe, source):
             raise RuntimeError("A new campaign started while this clip was rendering, so the edit was not saved.")
         _publish(index, clip, rendered, seconds)
         save_edit(index, used)
+        execution = _execution()
+        for row in execution["clips"]:
+            if row.get("index") == index:
+                row.update({"seconds": round(seconds, 2), "effects": done["effects"], "footage": done["footage"],
+                            "cues": done["cues"], "recipe": used})
+        _write(OUTPUT / "edit_execution.json", execution)
+        try:
+            build_ready_folder()
+        except OSError as exc:  # the edit itself is saved
+            print(f"ready_to_post was not refreshed: {exc}")
         state.update({
             "status": "done", "seconds": round(seconds, 2),
             "issues": report["failures"], "fallback": bool(done.get("fallback")),
@@ -353,7 +379,6 @@ def _render(index, data, clip, plan, recipe, source):
     finally:
         state["finished_at"] = time.time()
         shutil.rmtree(WORK_DIR, ignore_errors=True)
-        _lock.release()
 
 
 @router.post("/clips/{index}/render", status_code=202)
@@ -372,6 +397,83 @@ def render(index: int, recipe: dict = Body(...)):
         _lock.release()
         raise
     return _renders[index]
+
+
+def caption_state():
+    """{clip number: are captions on the finished video?} for the current campaign."""
+    rows = (editor.load_json(OUTPUT / "edit_execution.json") or {}).get("clips") or []
+    return {
+        r["index"]: bool((r.get("recipe") or {}).get("captions") and r.get("cues"))
+        for r in rows if r.get("index") and r.get("ok") is not False
+    }
+
+
+def _caption_all(jobs, data, source):
+    try:
+        clips = [clip for index, clip, _plan, _recipe in jobs]
+        right = check_clips(source, clips)
+        if right < len(clips):
+            _captioning["error"] = (
+                f"The words of {len(clips) - right} video(s) could not be checked, so their captions may still have "
+                "mistakes. Gemini may be busy: try again later, or fix a word in the Clip editor."
+            )
+        _captioning["step"] = "render"
+        for index, clip, plan, recipe in jobs:
+            _captioning["current"] = index
+            _renders[index] = {"status": "rendering", "started_at": time.time()}
+            _render_one(index, data, clip, plan, recipe, source)
+            if _renders[index]["status"] == "failed":
+                _captioning["error"] = _renders[index]["error"]
+                if job_manager.active_job():
+                    break
+            else:
+                _captioning["done"] += 1
+    except Exception as exc:
+        _captioning["error"] = str(exc)[-400:]
+    finally:
+        _captioning["running"] = False
+        _lock.release()
+
+
+def _unchecked(indexes):
+    """Clips whose words come from the quick first hearing only."""
+    clips, _ = editor.load_clips_and_plans()
+    data = editor.load_json(OUTPUT / "transcript.json") or {}
+    return [i for i in indexes if 1 <= i <= len(clips) and not is_checked(clips[i - 1], data)]
+
+
+@router.get("/captions")
+def captions_status():
+    state = caption_state()
+    return {"total": len(state), "missing": [i for i, on in state.items() if not on],
+            "unchecked": _unchecked(state) if state else [], **_captioning}
+
+
+@router.post("/captions", status_code=202)
+def add_captions():
+    """Correct the caption words, and put captions on every finished video. They stay on from now."""
+    state = caption_state()
+    missing = sorted({i for i, on in state.items() if not on} | set(_unchecked(state)))
+    if not missing:
+        return captions_status()
+    if job_manager.active_job():
+        raise HTTPException(409, "A campaign is being generated. Try again when it finishes.")
+    data, jobs = _execution(), []
+    source = _source(data)
+    for index in missing:
+        _data, _row, clip, plan, ai, current = _clip(index)
+        jobs.append((index, clip, plan, _checked({**current, "captions": True}, ai, source)))
+    if not _lock.acquire(blocking=False):
+        raise HTTPException(409, "A clip is still rendering. Give it a moment.")
+    merge_and_save({"on_screen_captions_enabled": True})
+    _captioning.update({"running": True, "done": 0, "planned": len(jobs), "current": jobs[0][0], "error": "", "step": "listen"})
+    try:
+        threading.Thread(target=_caption_all, args=(jobs, data, source), daemon=True).start()
+    except RuntimeError:
+        _captioning["running"] = False
+        _lock.release()
+        raise
+    return captions_status()
 
 
 @router.get("/clips/{index}/render")

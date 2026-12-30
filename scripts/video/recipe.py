@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
+from config.caption_looks import LOOKS
+from config.effects import EFFECT_LEVELS
 from config.platform_specs import SHORTS_PLATFORM_MAX_SECONDS
-from scripts.video.captions import DEFAULT_ACCENT, STYLES
+from scripts.video.captions import DEFAULT_ACCENT, SIZES, STYLES
 from scripts.video.cuts import LEVELS
 from scripts.video.reframe import LAYOUTS
 
@@ -50,8 +53,17 @@ def default_recipe(clip, plan=None, show=None, captions=True):
         "drop_fillers": bool(plan.get("drop_fillers", True)),
         "layout": "auto",
         "zooms": True,
+        "effects": "full",
+        "graphics": True,
+        "broll": True,
+        "sfx": True,
+        "music": True,
+        "hidden": [],
         "captions": bool(captions),
-        "caption_style": "bold",
+        "caption_style": "kinetic",
+        "roman": True,
+        "caption_size": "medium",
+        "caption_topic": "auto",
         "accent": DEFAULT_ACCENT,
         "title": (clip.get("hook") or "").strip()[:80],
     }
@@ -95,13 +107,21 @@ def clean_recipe(raw, base, source_seconds=None):
         if re.fullmatch(r"\d+\.\d{2}", str(k))
     }
 
-    for key, allowed in (("cut_level", LEVELS), ("layout", LAYOUTS), ("caption_style", STYLES)):
+    for key, allowed in (("cut_level", LEVELS), ("layout", LAYOUTS), ("caption_style", STYLES), ("caption_size", SIZES),
+                         ("caption_topic", {"auto", *LOOKS}),
+                         ("effects", EFFECT_LEVELS)):
         value = raw.get(key, base[key])
         if value not in allowed:
             raise ValueError(f"Unknown {key.replace('_', ' ')}: {value}")
         out[key] = value
-    for key in ("drop_fillers", "zooms", "captions"):
+    for key in ("drop_fillers", "zooms", "captions", "roman", "graphics", "broll", "sfx", "music"):
         out[key] = bool(raw.get(key, base[key]))
+    hidden = raw.get("hidden", base.get("hidden")) or []
+    if not isinstance(hidden, list):
+        raise ValueError("Hidden effects must be a list.")
+    out["hidden"] = [
+        str(h) for h in hidden[:60] if re.fullmatch(r"(punch|stat|board|broll):\d+\.\d{2}", str(h))
+    ]
     accent = str(raw.get("accent", base["accent"]))
     out["accent"] = accent if re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else base["accent"]
     out["title"] = str(raw.get("title", base["title"]) or "").strip()[:80]
@@ -123,10 +143,14 @@ def load_edits():
         return {}
 
 
+_saving = threading.Lock()
+
+
 def save_edit(index, recipe):
-    edits = load_edits()
-    edits[str(index)] = recipe
-    EDITS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temp = EDITS_FILE.with_suffix(".tmp")
-    temp.write_text(json.dumps(edits, indent=2, ensure_ascii=False), encoding="utf-8")
-    temp.replace(EDITS_FILE)
+    with _saving:
+        edits = load_edits()
+        edits[str(index)] = recipe
+        EDITS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = EDITS_FILE.with_suffix(".tmp")
+        temp.write_text(json.dumps(edits, indent=2, ensure_ascii=False), encoding="utf-8")
+        temp.replace(EDITS_FILE)

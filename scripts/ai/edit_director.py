@@ -36,7 +36,13 @@ from utils.show_detect import hook_sentence
 from config.show_style import load_resolved
 from utils.gemini_clients import generate_content
 from utils.cost_tracker import log_gemini_call
-from scripts.ai.narrative_edit import pack_beats, suggest_broll
+from config.caption_looks import LOOKS
+from scripts.ai.caption_words import check_clips
+from scripts.ai.narrative_edit import pack_beats
+from scripts.video.board import ICONS
+from scripts.video.broll import api_key
+from scripts.video.effects import clean_query
+from scripts.video.romanize import spell_words
 
 DIRECTOR_PROMPT = """You are a short-form video editor (TikTok/Reels/Shorts), not a clip exporter.
 
@@ -54,6 +60,7 @@ Follow this rule book exactly. Every number in it is enforced downstream.
 Return ONLY JSON:
 {{
   "goal": "funny|emotional|educational|hype|story",
+  "topic": "{topics}",
   "pace": "fast|medium|hold",
   "reason": "one sentence of editorial intent",
   "hook_line": "the exact sentence from the transcript that should open the cut",
@@ -71,9 +78,14 @@ Return ONLY JSON:
     {{"role": "context", "start": 12.0, "end": 18.0}},
     {{"role": "payoff", "start": 22.0, "end": 31.5}}
   ],
+  "board": {{"items": [
+    {{"at_src": 15.2, "head": "1950s", "text": "Turing theory", "icon": "mind"}},
+    {{"at_src": 18.6, "head": "80s & 90s", "text": "neural networks", "icon": "network"}}
+  ]}},
   "broll": [
-    {{"at_src": 24.0, "duration": 1.0, "title": "CHANGE EVERYTHING", "subtitle": ""}}
+    {{"at_src": 24.0, "query": "crowded mumbai street"}}
   ],
+  "dramatic_pauses": [29.6],
   "retention_risk": "one sentence naming the likely drop-off point"
 }}
 
@@ -91,10 +103,26 @@ Hard constraints:
   spoken moments. Do not invent timecodes.
 - punch_ins: {punch_lo} to {punch_hi} entries for this pace, zoom between
   {zoom_lo} and {zoom_hi}, duration {dur_lo}-{dur_hi}s, at least {spacing}s apart.
-- emphasize: 1-{emph_max} punchy words that actually appear in the transcript.
+- emphasize: 3-{emph_max} single words that are really said, spread over the whole clip. They are
+  shown in a large coloured font, so choose the one word that carries a sentence: the thing it is
+  about, the surprise, the feeling. Never filler, never two next to each other. Numbers are automatic.
+- topic: what the clip is about. It picks the caption font and colours. money = business and finance,
+  power = motivation and success, smart = technology, science, learning, emotional = family, love, loss,
+  fun = comedy, story = anything else.
 - beats: 2-4 complete sentences that form hook → context → payoff. Drop rambling
   middle sentences. If the hook is later, list it first then rewind.
-- broll: 0-2 kinetic title cards on the claim, never in the first 1.5s.
+- board: a chalkboard that writes itself while the speaker explains. Use it once when
+  2-4 things are said within about 10 seconds: steps, reasons, a timeline, a
+  comparison, cause and effect. Look for one: most explaining clips have it. Leave
+  items empty for a purely emotional story or a joke.
+  at_src is the second that point starts being spoken. head is at most 14 characters,
+  text at most 26. Use the speaker's own words, Hindi in English letters. Write only what is said,
+  never add a fact, year or number. icon is one of: {icons}. Use "" if none fits.
+- broll: {broll_rule}
+- dramatic_pauses: 0-1. The second of a silence the speaker leaves on purpose just
+  before the biggest line. Most clips have none.
+- Nothing visual in the first 3s, and keep at least 3s between any two of
+  punch_ins, board and broll. Numbers get a card automatically, so skip them.
 
 clip_start: {start}
 clip_end: {end}
@@ -113,6 +141,11 @@ EMPHASIS_STOPWORDS = {
     "that", "is", "was", "were", "it", "its", "it's", "for", "but", "so",
     "with", "you", "your", "they", "them", "not", "are", "has", "have",
 }
+
+
+BROLL_RULE = """0-2 stock shots, only where a place, a scene or an event is described.
+  query is 2-4 plain English words for what the viewer should see. Never a person's
+  name, a brand or a logo. Never on the most emotional line: the face matters there."""
 
 
 def _hook_words(hook):
@@ -330,33 +363,41 @@ def _beats_to_order(beats, window):
     return order
 
 
-def _clamp_broll(plan, window, rows):
+def _clamp_overlays(plan, window):
+    """Board points, footage and pauses that name a real second."""
     start, end = window
-    cards = []
-    for item in plan.get("broll") or []:
+
+    board = plan.get("board")
+    source = {**plan, "items": board.get("items") if isinstance(board, dict) else None}
+
+    def rows(name, limit, build):
+        out = []
+        for item in source.get(name) if isinstance(source.get(name), list) else []:
+            try:
+                at = float(item.get("at_src") if isinstance(item, dict) else item)
+            except (TypeError, ValueError):
+                continue
+            made = build(round(at, 2), item) if start <= at < end else None
+            if made is not None:
+                out.append(made)
+        return out[:limit]
+
+    def point(at, item):
         if not isinstance(item, dict):
-            continue
-        try:
-            at = float(item.get("at_src"))
-            dur = float(item.get("duration") or 1.0)
-        except (TypeError, ValueError):
-            continue
-        if at < start + 1.5 or at >= end - 0.6:
-            continue
-        title = str(item.get("title") or "").strip()
-        if not title:
-            continue
-        cards.append({
-            "at_src": round(at, 2),
-            "duration": round(min(1.2, max(0.85, dur)), 2),
-            "title": title[:28],
-            "subtitle": str(item.get("subtitle") or "")[:42],
-        })
-        if len(cards) >= 2:
-            break
-    if not cards:
-        cards = suggest_broll(plan, rows)
-    return cards[:2]
+            return None
+        icon = item.get("icon")
+        return {"at_src": at, "head": str(item.get("head") or "")[:16], "text": str(item.get("text") or "")[:28],
+                "icon": icon if isinstance(icon, str) and icon in ICONS else ""}
+
+    def footage(at, item):
+        query = clean_query(item.get("query")) if isinstance(item, dict) else ""
+        return {"at_src": at, "query": query} if query else None
+
+    return {
+        "board": {"items": rows("items", 4, point)},
+        "broll": rows("broll", 2, footage),
+        "dramatic_pauses": rows("dramatic_pauses", 1, lambda at, item: at),
+    }
 
 
 def _clamp_plan(plan, clip, rows, segments=None):
@@ -420,10 +461,11 @@ def _clamp_plan(plan, clip, rows, segments=None):
         "punch_ins": _clamp_punches(plan, pace, window),
         "caption_mode": plan.get("caption_mode") or "keyword_pop",
         "emphasize": emphasize[: CAPTION["emphasize_max"]],
+        "topic": plan.get("topic") if plan.get("topic") in LOOKS else "",
         "payoff_at": payoff,
         "retention_risk": str(plan.get("retention_risk") or "")[:200],
         "shot_order": shot_order,
-        "broll": _clamp_broll({**plan, "trim": trim, "emphasize": emphasize, "hook_line": hook_line, "payoff_at": payoff}, window, rows),
+        **_clamp_overlays(plan, window),
         "drop_fillers": bool(plan.get("drop_fillers", True)),
         "reaction_hold": round(reaction_hold, 2) if show.get("keep_reactions") else 0.0,
         "show_type": show.get("id"),
@@ -448,6 +490,9 @@ def direct_clip(clip, segments=None):
         dur_lo=pace_hint["punch_duration"][0],
         dur_hi=pace_hint["punch_duration"][1],
         spacing=PUNCH_MIN_SPACING,
+        icons=", ".join(ICONS),
+        broll_rule=BROLL_RULE if api_key() else "return an empty list.",
+        topics="|".join(LOOKS),
         emph_max=CAPTION["emphasize_max"],
         start=clip.get("start"),
         end=clip.get("end"),
@@ -503,6 +548,8 @@ def main():
             from scripts.pipeline.transcribe_backend import fill_words_for_clips
             print("   word timings for ranked cuts only...")
             fill_words_for_clips(video, clips, transcript_file)
+        # Before planning: cuts, cards and captions all read these words.
+        check_clips(video, clips, transcript_file)
 
     segments = []
     if transcript_file.exists():
@@ -526,8 +573,11 @@ def main():
                 f"   clip {i + 1} [{plan['pace']} {plan['goal']}] "
                 f"{trimmed:.1f}s · {len(plan['punch_ins'])} zooms · "
                 f"{len(plan.get('shot_order') or [])} beats · "
-                f"{len(plan.get('broll') or [])} cards · {plan['reason']}"
+                f"{len(plan['board']['items'])} board points · {len(plan.get('broll') or [])} stock shots · {plan['reason']}"
             )
+    spoken = [row["text"] for clip in clips for row in clip_segments(clip, segments)]
+    spoken += [w.get("word") or "" for clip in clips for row in clip_segments(clip, segments) for w in row["words"]]
+    spell_words([*spoken, *(clip.get("hook") or "" for clip in clips)], lambda prompt: generate_content(prompt).text)
     payload = {
         "version": 3,
         "layer": "producer",
