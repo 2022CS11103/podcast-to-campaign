@@ -9,9 +9,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
 from utils.gemini_clients import generate_content
+from utils.brand_style import clean, found_words, rules, writing_brand
 from utils.prompt_loader import load_prompt
 from utils.cost_tracker import log_gemini_call
-from config.platform_specs import AB_VARIANT_IDS
+from config.platform_specs import AB_VARIANT_IDS, platform_label
 
 # Per-clip copy is generated against the platform the router assigned.
 # Pillar pieces are generated once from the full talk (SEO + email).
@@ -32,6 +33,8 @@ Rules for all platforms:
 - Hook is on-screen text for the edited Short (max 8 words). Match the jump-cut, not the full talk.
 - Caption must sell THIS clip's moment — not the whole episode.
 - Do not mention A/B testing, AI, or "we clipped this from a podcast".
+
+{style}
 
 Platform: {platform}
 Brand context:
@@ -126,9 +129,8 @@ def build_brand_prefix(brand):
         parts.append(f"Target Audience: {brand['audience']}")
     if brand.get("tone"):
         parts.append(f"Tone of Voice: {brand['tone']}")
-    if not parts:
-        return ""
-    return "Context for this content:\n" + "\n".join(parts) + "\n\n"
+    lead = "Context for this content:\n" + "\n".join(parts) + "\n\n" if parts else ""
+    return lead + rules(brand) + "\n\n"
 
 
 def generate_text(prompt: str, step: str) -> str:
@@ -175,19 +177,18 @@ def full_transcript_text():
     return "\n\n".join(p for p in parts if p)
 
 
-def generate_pillar(platform: str, brand_prefix: str, transcript: str) -> str:
+def generate_pillar(platform: str, brand_prefix: str, transcript: str, brand: dict | None = None) -> str:
     prompt = load_prompt(platform)
     try:
-        return generate_text(
+        return clean(generate_text(
             f"{brand_prefix}{prompt}\n\nFull talk transcript:\n{transcript[:8000]}",
             f"marketing_{platform}",
-        )
+        ), brand)
     except Exception as exc:
         print(f"  pillar {platform} failed after retries ({exc}). Writing a fallback.")
         excerpt = (transcript or "").strip()[:1200]
         return (
             f"# {platform.title()}\n\n"
-            f"{brand_prefix}"
             f"Draft generated without live model (Gemini was busy).\n\n"
             f"{excerpt}\n"
         )
@@ -204,17 +205,34 @@ def generate_item_variants(item: dict, clip_lookup: dict, brand: dict) -> list:
     prompt = template.format(
         platform=platform,
         platform_brief=_platform_brief(platform),
-        brand=json.dumps(brand, indent=2),
+        brand=json.dumps(writing_brand(brand), indent=2, ensure_ascii=False),
+        style=rules(brand),
         summary=item.get("summary") or clip.get("summary") or "",
         hook=fallback_hook,
         text=text[:4000],
     )
+    def used(rows):
+        return found_words("\n".join(f"{v['hook']}\n{v['caption']}" for v in rows), brand)
+
     try:
-        raw = generate_text(prompt, f"marketing_variants_{platform}")
-        return parse_variants(raw, fallback_hook, fallback_caption)
+        variants = parse_variants(generate_text(prompt, f"marketing_variants_{platform}"), fallback_hook, fallback_caption)
     except Exception as exc:
         print(f"  variants for {item.get('id')} failed ({exc}). Using hook fallback.")
-        return parse_variants("", fallback_hook, fallback_caption)
+        variants = parse_variants("", fallback_hook, fallback_caption)
+    slipped = used(variants)
+    if slipped:
+        try:
+            again = parse_variants(generate_text(
+                f"{prompt}\n\nYour last answer used {', '.join(slipped)}. Write it again without them.",
+                f"marketing_variants_{platform}"), fallback_hook, fallback_caption)
+            if len(used(again)) < len(slipped):
+                variants = again
+        except Exception as exc:
+            print(f"  could not rewrite {item.get('id')} without {', '.join(slipped)} ({exc})")
+    for v in variants:
+        v["hook"], v["caption"] = clean(v["hook"], brand), clean(v["caption"], brand)
+        v["avoided_words"] = found_words(f"{v['hook']}\n{v['caption']}", brand)
+    return variants
 
 
 def main():
@@ -229,7 +247,7 @@ def main():
 
     for platform in PILLAR_PLATFORMS:
         print(f"Generating pillar {platform} content...")
-        content = generate_pillar(platform, brand_prefix, transcript)
+        content = generate_pillar(platform, brand_prefix, transcript, brand)
         output_file = output_dir / f"{platform}.md"
         with open(output_file, "w", encoding="utf-8") as f:
             f.write(content)
@@ -256,6 +274,8 @@ def main():
                 item_id, variants = fut.result()
                 variant_map[item_id] = variants
 
+        # Kept with the campaign: the settings may change before it is posted.
+        bank["rights"] = {k: brand.get(k) for k in ("video_owner", "video_speakers", "brand_name", "end_screen_enabled")}
         for item in bank["items"]:
             variants = variant_map.get(item["id"]) or parse_variants(
                 "", item.get("hook") or "", item.get("summary") or ""
@@ -276,13 +296,13 @@ def main():
             post_file = posts_dir / f"{item['id']}_{item['assigned_platform']}.md"
             active = variants[0]
             with open(post_file, "w", encoding="utf-8") as f:
-                f.write(f"# {item['id']} — {item['assigned_platform']}\n\n")
+                f.write(f"# {item['id']}: {platform_label(item['assigned_platform'])}\n\n")
                 f.write(f"**Active variant:** A ({active['angle']})\n\n")
                 f.write(f"## Hook\n{active['hook']}\n\n")
                 f.write(f"## Caption\n{active['caption']}\n\n")
                 f.write("## Held variants (A/B)\n")
                 for v in variants[1:]:
-                    f.write(f"\n### {v['id']} — {v['angle']}\n**Hook:** {v['hook']}\n\n{v['caption']}\n")
+                    f.write(f"\n### {v['id']}: {v['angle']}\n**Hook:** {v['hook']}\n\n{v['caption']}\n")
             item["post_file"] = str(post_file)
 
         with open(bank_file, "w", encoding="utf-8") as f:

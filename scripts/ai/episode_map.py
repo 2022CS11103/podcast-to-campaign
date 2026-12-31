@@ -83,6 +83,7 @@ def creator_brief():
         ("Moments they already like", brand.get("known_moments")),
         ("Look especially for", brand.get("highlight_focus")),
         ("Leave out", brand.get("highlight_avoid")),
+        ("Never write these words or characters in a hook or summary", brand.get("avoid_words")),
         ("Audience", brand.get("audience")),
         ("Goal", brand.get("goal")),
     ]

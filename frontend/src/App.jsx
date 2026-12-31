@@ -61,7 +61,8 @@ import {
   PROCESSING_STEPS,
   CALENDAR_PLATFORMS,
   CLIP_KINDS,
-  PLAN_PLATFORM_LABELS,
+  platformLabel,
+  count,
   SHOW_TYPES,
 } from "./campaign";
 import LOGO_URL from "./assets/creatoros-mark.png";
@@ -587,7 +588,7 @@ function CampaignPage({ campaign, setCampaign }) {
   const update = (key, value) => setCampaign((current) => ({ ...current, [key]: value }));
   // These describe one video. Carried over to the next, they would mislead the AI.
   const changeSource = (patch) => setCampaign((current) => ({
-    ...current, ...patch, videoAbout: "", videoSpeakers: "", knownMoments: "",
+    ...current, ...patch, videoAbout: "", videoSpeakers: "", knownMoments: "", videoOwner: "",
   }));
 
   useEffect(() => {
@@ -657,6 +658,10 @@ function CampaignPage({ campaign, setCampaign }) {
   const continueNext = () => {
     if (!campaign.source.trim()) {
       setError(campaign.sourceType === "url" ? "Paste a YouTube or podcast URL to continue." : "Choose a video file to continue.");
+      return;
+    }
+    if (!campaign.videoOwner) {
+      setError("Choose who is speaking in the video.");
       return;
     }
     if (campaign.endScreenEnabled && !String(campaign.brandName || "").trim()) {
@@ -733,6 +738,20 @@ function CampaignPage({ campaign, setCampaign }) {
           ))}
         </div>
         </Field>
+        <Field label="Who is speaking in it?" wide>
+        <div className="show-types two">
+          {[["mine", "Me or my team"], ["other", "Someone else"]].map(([id, label]) => (
+            <button type="button" key={id} className={campaign.videoOwner === id ? "active" : ""} onClick={() => update("videoOwner", id)}>
+              <strong>{label}</strong>
+            </button>
+          ))}
+        </div>
+        </Field>
+        {campaign.videoOwner === "other" ? (
+          <Notice type="info">
+            Your brand next to someone else's words can look like an endorsement. Get their permission before you publish.
+          </Notice>
+        ) : null}
         <div className="highlight-brief">
           <h2>Clip preferences <em>Optional</em></h2>
           <div className="form-grid">
@@ -887,14 +906,6 @@ function Counter({ value, onChange, min = 0, max = 30 }) {
   );
 }
 
-const platformNames = {
-  instagram_reels: "Instagram Reels",
-  youtube_shorts: "YouTube Shorts",
-  tiktok: "TikTok",
-  linkedin: "LinkedIn",
-  twitter: "X",
-};
-
 function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
   const navigate = useNavigate();
   const { billing, loading: billingLoading, busy, startCheckout, error: billingError } = useBilling();
@@ -954,7 +965,7 @@ function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
       <div className="strategy-layout">
         <div className="strategy-grid">
           {Object.entries(plan).map(([key, item]) => {
-            const name = platformNames[key];
+            const name = platformLabel(key);
             return (
               <article className={`strategy-card ${item.enabled ? "" : "disabled"}`} key={key}>
                 <div className="strategy-head">
@@ -980,7 +991,7 @@ function StrategyPage({ campaign, plan, setPlan, onGenerate, generating }) {
           {demoNote ? <p className="account-copy" style={{ marginTop: 8 }}>{demoNote}</p> : null}
           <div className="summary-list">
             {Object.entries(plan).filter(([, item]) => item.enabled).map(([key, item]) => (
-              <div key={key}><span>{platformNames[key]}</span><strong>{item.count}</strong></div>
+              <div key={key}><span>{platformLabel(key)}</span><strong>{item.count}</strong></div>
             ))}
           </div>
           <div className="summary-list">
@@ -1055,6 +1066,12 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
   const [selected, setSelected] = useState(null);
   const [view, setView] = useState(calendar);
   const [monthBusy, setMonthBusy] = useState(false);
+  const [linked, setLinked] = useState(null);
+  useEffect(() => {
+    creatorApi.accounts()
+      .then((data) => setLinked((data.accounts || []).filter((row) => row.connected).map((row) => row.platform)))
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     setView((prev) => {
       if (
@@ -1072,7 +1089,9 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
   const shown = view || calendar;
   if (!shown?.cells?.length) return null;
   const chosen = shown.cells.find((cell) => cell.date === selected) || null;
-  const legend = shown.legend || Object.entries(CALENDAR_PLATFORMS).map(([id, meta]) => ({ id, ...meta }));
+  // Only what this campaign posts to. A platform outside the plan has nothing to pause.
+  const legend = (shown.legend || Object.entries(CALENDAR_PLATFORMS).map(([id, meta]) => ({ id, ...meta })))
+    .filter((item) => !shown.platforms || shown.platforms.includes(item.id));
   const stayOnMonth = async () => {
     if (!shown.year || !shown.month) return;
     try {
@@ -1120,7 +1139,7 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
             </button>
           </div>
         </div>
-        <span>{shown.blocked_days} days booked · {shown.total_posts} posts{monthBusy ? " · loading" : ""}</span>
+        <span>{count(shown.blocked_days, "day")} booked · {count(shown.total_posts, "post")}{monthBusy ? " · loading" : ""}</span>
       </div>
       <div className="calendar-legend">
         {legend.map((item) => {
@@ -1135,7 +1154,9 @@ function CalendarMonth({ calendar, holds = {}, onHold, onResume, onPause, onResu
             >
               <BrandIcon platform={item.id} size={16} label={item.label} />
               {item.label}
-              <em>{held ? "paused" : "live"}</em>
+              {held ? <em>paused</em>
+                : !linked ? null
+                  : linked.includes(item.id.split("_")[0]) ? <em>connected</em> : <em className="off">not connected</em>}
             </button>
           );
         })}
@@ -1333,7 +1354,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
 
   const stopOnePlatform = async () => {
     if (!jobId || !stopPlatform) return;
-    const label = PLAN_PLATFORM_LABELS[stopPlatform] || stopPlatform.replaceAll("_", " ");
+    const label = platformLabel(stopPlatform);
     setStopping(true);
     try {
       await creatorApi.reduceScope(jobId, { [stopPlatform]: { count: 0, enabled: false } });
@@ -1503,7 +1524,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
                     const stopped = stoppedPlatforms.includes(key);
                     return (
                       <option key={key} value={key} disabled={stopped}>
-                        {(PLAN_PLATFORM_LABELS[key] || key.replaceAll("_", " "))}{stopped ? " — stopped" : ""}
+                        {platformLabel(key)}{stopped ? " — stopped" : ""}
                       </option>
                     );
                   })}
@@ -1518,7 +1539,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
               </button>
               {stoppedPlatforms.length > 0 && (
                 <p className="stopped-list">
-                  Stopped: {stoppedPlatforms.map((key) => PLAN_PLATFORM_LABELS[key] || key).join(", ")}
+                  Stopped: {stoppedPlatforms.map((key) => platformLabel(key)).join(", ")}
                 </p>
               )}
               <button className="danger-button full" disabled={stopping} onClick={() => stopRun("finish_current")}>
@@ -1645,7 +1666,7 @@ function CompletionPage({ currentJob }) {
 
       {short.length ? (
         <Notice type="info">
-          {short.map((row) => `${platformNames[row.key]}: ${row.made} of ${row.asked}`).join(", ")}.
+          {short.map((row) => `${platformLabel(row.key)}: ${row.made} of ${row.asked}`).join(", ")}.
           {" "}The video did not have more strong moments. Use a longer video, or make your own clip on the Insights page.
         </Notice>
       ) : null}
@@ -1691,7 +1712,7 @@ function CompletionPage({ currentJob }) {
               {Object.keys(platformCounts).length ? (
                 Object.entries(platformCounts).map(([platform, count]) => (
                   <div key={platform}>
-                    <span>{platform.replaceAll("_", " ")}</span>
+                    <span>{platformLabel(platform)}</span>
                     <strong>{count}</strong>
                   </div>
                 ))
@@ -1764,6 +1785,7 @@ function ResultsPage({ currentJob }) {
       />
       {error && <Notice>{error}</Notice>}
       <CaptionBanner onDone={loadBoard} />
+      {board?.rights_warning ? <Notice type="info">{board.rights_warning}</Notice> : null}
       <div className="result-kpis">
         <div><Play size={19} /><span>Shorts</span><strong>{board?.video_renders ?? "—"}</strong></div>
         <div><Film size={19} /><span>Posts</span><strong>{summary.total_content_pieces || items.length || "—"}</strong></div>
@@ -1774,7 +1796,7 @@ function ResultsPage({ currentJob }) {
         <div className="platform-tabs">
           <button className={activePlatform === "videos" ? "active" : ""} onClick={() => setActivePlatform("videos")}>Videos to post <span>{videos.length}</span></button>
           <button className={activePlatform === "posts" ? "active" : ""} onClick={() => setActivePlatform("posts")}>Text posts <span>{posts.length}</span></button>
-          {platforms.map((platform) => <button key={platform} className={activePlatform === platform ? "active" : ""} onClick={() => setActivePlatform(platform)}>{platformNames[platform] || platform} <span>{items.filter((i) => i.assigned_platform === platform).length}</span></button>)}
+          {platforms.map((platform) => <button key={platform} className={activePlatform === platform ? "active" : ""} onClick={() => setActivePlatform(platform)}>{platformLabel(platform)} <span>{items.filter((i) => i.assigned_platform === platform).length}</span></button>)}
         </div>
         <button className="secondary-button" onClick={() => navigate("/campaign")}><Plus size={16} /> New campaign</button>
       </div>
@@ -1787,7 +1809,7 @@ function ResultsPage({ currentJob }) {
             <article className="asset-card" key={item.id || `${item.assigned_platform}-${index}`}>
               <div className="asset-card-top">
                 <div className="asset-meta">
-                  <span>{platformNames[item.assigned_platform] || item.assigned_platform}</span>
+                  <span>{platformLabel(item.assigned_platform)}</span>
                   <span>{item.scheduled_date || "Queued"}</span>
                 </div>
               </div>
@@ -1820,10 +1842,10 @@ function ResultsPage({ currentJob }) {
                 </details>
                 <div className="asset-foot">
                   <span className="cal-chip">
-                    <BrandIcon platform={item.assigned_platform} size={14} label={item.assigned_platform} />
-                    {(item.assigned_platform || "").replaceAll("_", " ")}
+                    <BrandIcon platform={item.assigned_platform} size={14} label={platformLabel(item.assigned_platform)} />
+                    {platformLabel(item.assigned_platform)}
                   </span>
-                  <span>{item.duration_seconds ? `${Math.round(item.duration_seconds)}s` : ""}</span>
+                  {item.play_url && item.duration_seconds ? <span>{Math.round(item.duration_seconds)}s</span> : null}
                 </div>
               </div>
             </article>
@@ -1844,7 +1866,7 @@ function ResultsPage({ currentJob }) {
                       className={currentDeck === platform ? "active" : ""}
                       onClick={() => setDeckPlatform(platform)}
                     >
-                      {platform.replaceAll("_", " ")}
+                      {platformLabel(platform)}
                     </button>
                   ))}
                 </div>
@@ -2034,7 +2056,7 @@ function WorkspacePage({ accounts, refreshAccounts, accountBusy, setCampaign, ca
             return (
               <span className={`cal-chip ${account?.connected ? "" : "held"}`} key={key}>
                 <BrandIcon platform={key} size={16} label={key} />
-                {PLATFORM_META[key]?.name} · {account?.connected ? "live" : "not connected"}
+                {PLATFORM_META[key]?.name} · {account?.connected ? "connected" : "not connected"}
               </span>
             );
           })}
@@ -2191,8 +2213,13 @@ function AuthScreen() {
     setMessage("");
     try {
       if (mode === "reset") {
-        const { error } = await auth.resetPassword(form.email);
+        const { error } = await auth.resetPassword(form.email, form.password);
         if (error) throw error;
+        if (!auth.cloud) {
+          setMode("signin");
+          setMessage("Password changed. Sign in with the new one.");
+          return;
+        }
         setMessage("Password reset link sent. Check your inbox.");
       } else if (mode === "signup") {
         const { error } = await auth.signUp(form.email, form.password, form.name);
@@ -2255,9 +2282,9 @@ function AuthScreen() {
           )}
           {mode === "signup" && <Field label="Your name"><input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Ananya Singh" autoComplete="name" /></Field>}
           <Field label="Email address"><input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="you@example.com" autoComplete="email" /></Field>
-          {mode !== "reset" && <Field label="Password"><input required minLength={8} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="••••••••" autoComplete={mode === "signup" ? "new-password" : "current-password"} /></Field>}
+          {(mode !== "reset" || !auth.cloud) && <Field label={mode === "reset" ? "New password" : "Password"}><input required minLength={8} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="••••••••" autoComplete={mode !== "signin" ? "new-password" : "current-password"} /></Field>}
           {message && <div className="auth-message">{message}</div>}
-          <button className="primary-button full" disabled={busy}>{busy && <LoaderCircle className="spin" size={17} />}{mode === "signup" ? "Create account" : mode === "reset" ? "Send reset link" : "Sign in"}</button>
+          <button className="primary-button full" disabled={busy}>{busy && <LoaderCircle className="spin" size={17} />}{mode === "signup" ? "Create account" : mode === "reset" ? (auth.cloud ? "Send reset link" : "Change password") : "Sign in"}</button>
           <div className="auth-links">
             {mode === "signin" && <button type="button" onClick={() => setMode("reset")}>Forgot password?</button>}
             <button type="button" onClick={() => setMode(mode === "signup" ? "signin" : "signup")}>{mode === "signup" ? "Already have an account? Sign in" : "New to creatorOS? Create account"}</button>
@@ -2342,6 +2369,7 @@ function CreatorApp() {
         show_type: campaign.showType || "auto",
         highlight_focus: campaign.highlightFocus || "",
         highlight_avoid: campaign.highlightAvoid || "",
+        video_owner: campaign.videoOwner || "",
         video_about: campaign.videoAbout || "",
         video_speakers: campaign.videoSpeakers || "",
         known_moments: campaign.knownMoments || "",

@@ -13,6 +13,7 @@ from config.platform_specs import (
     VIDEO_PLATFORMS,
     PLATFORM_SPECS,
     duration_fit,
+    platform_label,
     video_clip_demand,
     video_slot_demand,
 )
@@ -204,7 +205,7 @@ def assign_distinct_video_slots(clips, plan):
 
 def editor_note(clip, platform, reused):
     spec = PLATFORM_SPECS.get(platform, {})
-    label = spec.get("label", platform.replace("_", " ").title())
+    label = platform_label(platform)
     hook = clip.get("hook") or "this beat"
     if reused:
         return (

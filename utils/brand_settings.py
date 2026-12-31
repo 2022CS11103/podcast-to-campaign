@@ -26,6 +26,8 @@ DEFAULTS = {
     "show_type": "auto",
     "highlight_focus": "",
     "highlight_avoid": "",
+    "avoid_words": "",
+    "video_owner": "",
     "video_about": "",
     "video_speakers": "",
     "known_moments": "",

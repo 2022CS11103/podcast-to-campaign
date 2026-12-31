@@ -38,7 +38,7 @@ PLATFORM_MARKERS = {
     "twitter": {
         "id": "twitter",
         "short": "X",
-        "label": "Twitter / X",
+        "label": "X",
         "symbol": "X",
         "tone": "slate",
     },
@@ -111,6 +111,7 @@ def build_month(items, year: int, month: int, campaign_start=None):
         "total_posts": sum(len(cell.get("items") or []) for cell in cells),
         "cells": cells,
         "legend": list(PLATFORM_MARKERS.values()),
+        "platforms": [p for p in PLATFORM_MARKERS if any(i.get("assigned_platform") == p for i in items or [])],
     }
 
 

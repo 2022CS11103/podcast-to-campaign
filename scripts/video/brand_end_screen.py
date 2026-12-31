@@ -11,10 +11,10 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
-import cv2
-import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -28,19 +28,21 @@ from utils.brand_settings import (  # noqa: E402
 )
 from config.platform_specs import SHORTS_PLATFORM_MAX_SECONDS  # noqa: E402
 
-try:
-    from PIL import Image, ImageDraw, ImageFont
-
-    HAS_PIL = True
-except ImportError:
-    HAS_PIL = False
-
 OUTPUT = PROJECT_ROOT / "output"
 SHORTS_DIR = OUTPUT / "final_shorts"
 BANK_FILE = OUTPUT / "content_bank.json"
 REPORT_FILE = OUTPUT / "end_screen_report.json"
 PLATFORM_FOLDERS = ("youtube_shorts", "instagram_reels", "tiktok")
 
+FONT_DIR = PROJECT_ROOT / "assets" / "fonts"
+SYSTEM_FONTS = (
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    r"C:\Windows\Fonts\segoeuib.ttf",
+    r"C:\Windows\Fonts\Nirmala.ttc",
+    r"C:\Windows\Fonts\msyh.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
 BG = (10, 10, 14)
 BG_MID = (22, 18, 32)
 ACCENT = (167, 139, 250)
@@ -141,29 +143,32 @@ def choose_duration(clip_seconds: float, requested: int) -> float | None:
     return float(min(requested, cap, room))
 
 
-def _font(size: int, bold: bool = False):
-    if not HAS_PIL:
-        return None
-    names = (
-        ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf")
-        if bold
-        else ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf")
-    )
-    roots = [
-        Path(r"C:\Windows\Fonts"),
-        Path("/usr/share/fonts/truetype/dejavu"),
-        Path("/usr/share/fonts/truetype/liberation"),
-        Path("/System/Library/Fonts/Supplemental"),
-    ]
-    for root in roots:
-        for name in names:
-            path = root / name
-            if path.is_file():
-                try:
-                    return ImageFont.truetype(str(path), size)
-                except OSError:
-                    continue
-    return ImageFont.load_default()
+def _can_write(font, text: str) -> bool:
+    """False when the font would draw a box, or nothing, for any character."""
+    blank = (font.getmask("\uffff").getbbox(), font.getlength("\uffff"))
+    return all((font.getmask(c).getbbox(), font.getlength(c)) != blank for c in set(text) if not c.isspace())
+
+
+def _font(text: str, size: int, max_width: int, bold: bool = False, whole: bool = False):
+    """The app's own font, so the card looks the same on every computer.
+
+    A computer font is used only for a script ours lacks. The size drops until
+    the longest word (or the `whole` line) fits the card.
+    """
+    size, chosen = max(16, size), None
+    for path in (FONT_DIR / ("Poppins-ExtraBold.ttf" if bold else "Poppins-SemiBold.ttf"), FONT_DIR / "ArchivoBlack-Regular.ttf", *SYSTEM_FONTS):
+        try:
+            font = ImageFont.truetype(str(path), size)
+        except OSError:
+            continue
+        chosen = chosen or path
+        if _can_write(font, text):
+            chosen = path
+            break
+    font = ImageFont.truetype(str(chosen), size)
+    longest = max([text] if whole else text.split() or [""], key=font.getlength, default="")
+    width = font.getlength(longest)
+    return ImageFont.truetype(str(chosen), max(16, int(size * max_width / width))) if width > max_width else font
 
 
 def _wrap_text(draw, text: str, font, max_width: int) -> list[str]:
@@ -185,28 +190,17 @@ def _wrap_text(draw, text: str, font, max_width: int) -> list[str]:
 
 
 def _load_logo_rgba(path: Path, max_w: int, max_h: int):
-    if HAS_PIL:
-        try:
-            logo = Image.open(path).convert("RGBA")
-        except OSError:
-            return None
-        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
-        logo.thumbnail((max_w, max_h), resample)
-        return logo
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    if raw is None:
+    try:
+        logo = Image.open(path).convert("RGBA")
+    except OSError:
         return None
-    if raw.ndim == 2:
-        raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGRA)
-    elif raw.shape[2] == 3:
-        raw = cv2.cvtColor(raw, cv2.COLOR_BGR2BGRA)
-    h, w = raw.shape[:2]
-    scale = min(max_w / max(w, 1), max_h / max(h, 1), 1.0)
-    nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
-    return cv2.resize(raw, (nw, nh), interpolation=cv2.INTER_AREA)
+    logo.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+    return logo
 
 
 def card_copy(brand: dict) -> dict:
+    # Text pasted on a Mac can hold "é" as two characters, which draw apart.
+    brand = {k: unicodedata.normalize("NFC", v) if isinstance(v, str) else v for k, v in brand.items()}
     name = (brand.get("brand_name") or "").strip()
     website = display_website(brand.get("website") or "")
     tagline = _short_tagline(brand.get("tagline") or "")
@@ -222,7 +216,7 @@ def card_copy(brand: dict) -> dict:
         if cta:
             secondary = cta
         elif website:
-            secondary = f"Learn more → {website}"
+            secondary = f"Learn more: {website}"
         else:
             secondary = tagline
     else:
@@ -238,7 +232,7 @@ def card_copy(brand: dict) -> dict:
     }
 
 
-def _draw_modern_backdrop(width: int, height: int):
+def _draw_modern_backdrop(width: int, height: int, glow: bool = True):
     """Soft vertical gradient + vignette for phone Shorts/Reels."""
     img = Image.new("RGB", (width, height), BG)
     pixels = img.load()
@@ -256,7 +250,8 @@ def _draw_modern_backdrop(width: int, height: int):
     odraw = ImageDraw.Draw(overlay)
     glow_r = int(width * 0.42)
     cx, cy = width // 2, int(height * 0.30)
-    for i, alpha in ((glow_r, 28), (int(glow_r * 0.72), 42), (int(glow_r * 0.46), 58)):
+    # The light belongs behind a logo. Alone it looks like an empty circle.
+    for i, alpha in ((glow_r, 28), (int(glow_r * 0.72), 42), (int(glow_r * 0.46), 58)) if glow else ():
         odraw.ellipse((cx - i, cy - i, cx + i, cy + i), fill=(*ACCENT_SOFT, alpha))
     rail = max(3, height // 220)
     odraw.rectangle((0, 0, width, rail), fill=(*ACCENT, 200))
@@ -270,179 +265,129 @@ def render_end_card_image(brand: dict, width: int, height: int, dest: Path) -> P
     logo_path = resolve_logo_path(brand.get("logo_path"))
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    if HAS_PIL:
-        img = _draw_modern_backdrop(width, height)
-        base = img.convert("RGBA")
-        draw_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(draw_layer)
-        scale = width / 1080.0
+    logo = _load_logo_rgba(logo_path, int(width * 0.56), int(height * 0.32)) if logo_path else None
+    img = _draw_modern_backdrop(width, height, glow=logo is not None)
+    base = img.convert("RGBA")
+    draw_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(draw_layer)
+    scale = width / 1080.0
 
-        name_font = _font(max(70, int(112 * scale)), bold=True)
-        secondary_font = _font(max(32, int(44 * scale)))
-        tertiary_font = _font(max(34, int(48 * scale)), bold=True)
-        max_text = int(width * 0.82)
+    max_text = int(width * 0.82)
+    name_font = _font(copy["name"], int(112 * scale), max_text, bold=True)
+    secondary_font = _font(copy["secondary"], int(52 * scale), max_text)
+    tertiary_font = _font(copy["tertiary"], int(54 * scale), max_text - int(60 * scale), whole=True)
 
-        layers = []
-        if logo_path:
-            logo = _load_logo_rgba(logo_path, int(width * 0.56), int(height * 0.32))
-            if logo is not None:
-                layers.append(("logo", logo))
-        if copy["name"]:
-            layers.append(("name", copy["name"]))
-        if copy["secondary"]:
-            layers.append(("secondary", copy["secondary"]))
-        if copy["tertiary"]:
-            layers.append(("tertiary", copy["tertiary"]))
+    layers = []
+    if logo is not None:
+        layers.append(("logo", logo))
+    if copy["name"]:
+        layers.append(("name", copy["name"]))
+    if copy["secondary"]:
+        layers.append(("secondary", copy["secondary"]))
+    if copy["tertiary"]:
+        layers.append(("tertiary", copy["tertiary"]))
 
-        gap = int(34 * scale)
-        blocks = []
-        total_h = 0
-        for kind, payload in layers:
-            if kind == "logo":
-                plate = int(max(payload.size) * 1.16)
-                blocks.append(("logo", payload, (plate, plate)))
-                total_h += plate
-            elif kind == "name":
-                lines = _wrap_text(draw, payload, name_font, max_text) or [payload]
-                line_h = int(getattr(name_font, "size", 48) * 1.12)
-                blocks.append((kind, lines, (0, line_h * len(lines))))
-                total_h += line_h * len(lines)
-            elif kind == "secondary":
-                lines = _wrap_text(draw, payload, secondary_font, max_text) or [payload]
-                line_h = int(getattr(secondary_font, "size", 28) * 1.28)
-                blocks.append((kind, lines, (0, line_h * len(lines))))
-                total_h += line_h * len(lines)
-            else:
-                pill_h = int(getattr(tertiary_font, "size", 28) * 1.9)
-                blocks.append((kind, [payload], (0, pill_h)))
-                total_h += pill_h
-            total_h += gap
-        total_h = max(0, total_h - gap)
-        y = max(int(height * 0.14), (height - total_h) // 2)
+    gap = int(34 * scale)
+    blocks = []
+    total_h = 0
+    for kind, payload in layers:
+        if kind == "logo":
+            plate = int(max(payload.size) * 1.16)
+            blocks.append(("logo", payload, (plate, plate)))
+            total_h += plate
+        elif kind == "name":
+            lines = _wrap_text(draw, payload, name_font, max_text) or [payload]
+            line_h = int(getattr(name_font, "size", 48) * 1.34)
+            blocks.append((kind, lines, (0, line_h * len(lines))))
+            total_h += line_h * len(lines)
+        elif kind == "secondary":
+            lines = _wrap_text(draw, payload, secondary_font, max_text) or [payload]
+            line_h = int(getattr(secondary_font, "size", 28) * 1.28)
+            blocks.append((kind, lines, (0, line_h * len(lines))))
+            total_h += line_h * len(lines)
+        else:
+            pill_h = int(getattr(tertiary_font, "size", 28) * 1.9)
+            blocks.append((kind, [payload], (0, pill_h)))
+            total_h += pill_h
+        total_h += gap
+    total_h = max(0, total_h - gap)
+    y = max(int(height * 0.14), (height - total_h) // 2)
 
-        for kind, payload, size in blocks:
-            if kind == "logo":
-                plate = size[0]
-                px = (width - plate) // 2
-                plate_img = Image.new("RGBA", (plate, plate), (0, 0, 0, 0))
-                pdraw = ImageDraw.Draw(plate_img)
-                inset = int(8 * scale)
-                # Soft white plate — works for transparent PNGs and solid square logos.
-                pdraw.rounded_rectangle(
-                    (inset, inset, plate - inset, plate - inset),
-                    radius=int(plate * 0.18),
-                    fill=(255, 255, 255, 235),
-                    outline=(*ACCENT, 90),
-                    width=max(2, int(2 * scale)),
-                )
-                lx = (plate - payload.size[0]) // 2
-                ly = (plate - payload.size[1]) // 2
-                plate_img.paste(payload, (lx, ly), payload)
-                draw_layer.paste(plate_img, (px, y), plate_img)
-                y += plate + gap
-                continue
+    for kind, payload, size in blocks:
+        if kind == "logo":
+            plate = size[0]
+            px = (width - plate) // 2
+            plate_img = Image.new("RGBA", (plate, plate), (0, 0, 0, 0))
+            pdraw = ImageDraw.Draw(plate_img)
+            inset = int(8 * scale)
+            # Soft white plate — works for transparent PNGs and solid square logos.
+            pdraw.rounded_rectangle(
+                (inset, inset, plate - inset, plate - inset),
+                radius=int(plate * 0.18),
+                fill=(255, 255, 255, 235),
+                outline=(*ACCENT, 90),
+                width=max(2, int(2 * scale)),
+            )
+            lx = (plate - payload.size[0]) // 2
+            ly = (plate - payload.size[1]) // 2
+            plate_img.paste(payload, (lx, ly), payload)
+            draw_layer.paste(plate_img, (px, y), plate_img)
+            y += plate + gap
+            continue
 
-            if kind == "name":
-                max_line_w = 0
-                for line in payload:
-                    tw = (
-                        draw.textlength(line, font=name_font)
-                        if hasattr(draw, "textlength")
-                        else name_font.getlength(line)
-                    )
-                    max_line_w = max(max_line_w, tw)
-                    draw.text(((width - tw) / 2, y), line, font=name_font, fill=(*NAME_COLOR, 255))
-                    y += int(getattr(name_font, "size", 48) * 1.12)
-                line_w = max(int(width * 0.12), int(max_line_w * 0.42))
-                ly = y + int(10 * scale)
-                draw.rounded_rectangle(
-                    ((width - line_w) / 2, ly, (width + line_w) / 2, ly + max(3, int(4 * scale))),
-                    radius=2,
-                    fill=(*ACCENT, 230),
-                )
-                y += gap + int(16 * scale)
-                continue
-
-            if kind == "secondary":
-                for line in payload:
-                    tw = (
-                        draw.textlength(line, font=secondary_font)
-                        if hasattr(draw, "textlength")
-                        else secondary_font.getlength(line)
-                    )
-                    draw.text(((width - tw) / 2, y), line, font=secondary_font, fill=(*MUTED, 255))
-                    y += int(getattr(secondary_font, "size", 28) * 1.28)
-                y += gap
-                continue
-
+        if kind == "name":
+            max_line_w = 0
             for line in payload:
                 tw = (
-                    draw.textlength(line, font=tertiary_font)
+                    draw.textlength(line, font=name_font)
                     if hasattr(draw, "textlength")
-                    else tertiary_font.getlength(line)
+                    else name_font.getlength(line)
                 )
-                pad_x = int(30 * scale)
-                pill_w = tw + pad_x * 2
-                pill_h = int(getattr(tertiary_font, "size", 28) * 1.9)
-                px = (width - pill_w) / 2
-                draw.rounded_rectangle(
-                    (px, y, px + pill_w, y + pill_h),
-                    radius=int(pill_h / 2),
-                    fill=(*WEBSITE_PILL, 245),
+                max_line_w = max(max_line_w, tw)
+                draw.text(((width - tw) / 2, y), line, font=name_font, fill=(*NAME_COLOR, 255))
+                y += int(getattr(name_font, "size", 48) * 1.34)
+            line_w = max(int(width * 0.12), int(max_line_w * 0.42))
+            ly = y + int(10 * scale)
+            draw.rounded_rectangle(
+                ((width - line_w) / 2, ly, (width + line_w) / 2, ly + max(3, int(4 * scale))),
+                radius=2,
+                fill=(*ACCENT, 230),
+            )
+            y += gap + int(16 * scale)
+            continue
+
+        if kind == "secondary":
+            for line in payload:
+                tw = (
+                    draw.textlength(line, font=secondary_font)
+                    if hasattr(draw, "textlength")
+                    else secondary_font.getlength(line)
                 )
-                ty = y + (pill_h - getattr(tertiary_font, "size", 28)) / 2 - 1
-                draw.text((px + pad_x, ty), line, font=tertiary_font, fill=(*WEBSITE_COLOR, 255))
-                y += pill_h + gap
+                draw.text(((width - tw) / 2, y), line, font=secondary_font, fill=(*MUTED, 255))
+                y += int(getattr(secondary_font, "size", 28) * 1.28)
+            y += gap
+            continue
 
-        out = Image.alpha_composite(base, draw_layer).convert("RGB")
-        out.save(dest, "PNG")
-        return dest
+        for line in payload:
+            tw = (
+                draw.textlength(line, font=tertiary_font)
+                if hasattr(draw, "textlength")
+                else tertiary_font.getlength(line)
+            )
+            pad_x = int(30 * scale)
+            pill_w = tw + pad_x * 2
+            pill_h = int(getattr(tertiary_font, "size", 28) * 1.9)
+            px = (width - pill_w) / 2
+            draw.rounded_rectangle(
+                (px, y, px + pill_w, y + pill_h),
+                radius=int(pill_h / 2),
+                fill=(*WEBSITE_PILL, 245),
+            )
+            draw.text((width / 2, y + pill_h / 2), line, font=tertiary_font, fill=(*WEBSITE_COLOR, 255), anchor="mm")
+            y += pill_h + gap
 
-    canvas = np.zeros((height, width, 3), dtype=np.uint8)
-    for row in range(height):
-        t = row / max(height - 1, 1)
-        lift = max(0.0, 1.0 - abs(t - 0.28) * 2.2)
-        shade = 0.82 + 0.18 * lift
-        canvas[row, :] = (
-            int(BG[2] * shade + BG_MID[2] * (1 - shade) * 0.5),
-            int(BG[1] * shade + BG_MID[1] * (1 - shade) * 0.5),
-            int(BG[0] * shade + BG_MID[0] * (1 - shade) * 0.5),
-        )
-    bar = max(3, height // 220)
-    canvas[0:bar, :] = (ACCENT[2], ACCENT[1], ACCENT[0])
-    canvas[height - bar:height, :] = (ACCENT[2], ACCENT[1], ACCENT[0])
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = width / 1080.0
-    y = int(height * 0.22)
-    if logo_path:
-        logo = _load_logo_rgba(logo_path, int(width * 0.56), int(height * 0.32))
-        if logo is not None:
-            lh, lw = logo.shape[:2]
-            x = (width - lw) // 2
-            if logo.shape[2] == 4:
-                alpha = logo[:, :, 3:4] / 255.0
-                roi = canvas[y:y + lh, x:x + lw]
-                bgr = logo[:, :, :3]
-                canvas[y:y + lh, x:x + lw] = (alpha * bgr + (1 - alpha) * roi).astype(np.uint8)
-            else:
-                canvas[y:y + lh, x:x + lw] = logo
-            y += lh + int(56 * scale)
-
-    def put_centered(text, font_scale, color, thickness):
-        nonlocal y
-        size, _ = cv2.getTextSize(text, font, font_scale, thickness)
-        x = max(20, (width - size[0]) // 2)
-        bgr = (color[2], color[1], color[0])
-        cv2.putText(canvas, text, (x, y + size[1]), font, font_scale, bgr, thickness, cv2.LINE_AA)
-        y += size[1] + int(44 * scale)
-
-    if copy["name"]:
-        put_centered(copy["name"][:42], 2.8 * scale, NAME_COLOR, 5)
-    if copy["secondary"]:
-        put_centered(_short_tagline(copy["secondary"])[:48], 1.3 * scale, MUTED, 2)
-    if copy["tertiary"]:
-        put_centered(copy["tertiary"][:48], 1.45 * scale, NAME_COLOR, 3)
-    cv2.imwrite(str(dest), canvas)
+    out = Image.alpha_composite(base, draw_layer).convert("RGB")
+    out.save(dest, "PNG")
     return dest
 
 

@@ -18,6 +18,7 @@ export function formFromBrand(brand = {}) {
     endScreenDuration: brand.end_screen_duration || 3,
     endScreenTemplate: brand.end_screen_template || "logo_name_website",
     endScreenCta: brand.end_screen_cta || "",
+    avoidWords: brand.avoid_words || "",
     onScreenCaptionsEnabled: brand.on_screen_captions_enabled !== false,
     hasLogo: Boolean(brand.has_logo),
     logoCache: Date.now(),
@@ -35,6 +36,7 @@ export function brandPayloadFromForm(value) {
     end_screen_duration: Number(value.endScreenDuration || 3),
     end_screen_template: value.endScreenTemplate || "logo_name_website",
     end_screen_cta: value.endScreenCta || "",
+    avoid_words: value.avoidWords || "",
     on_screen_captions_enabled: Boolean(value.onScreenCaptionsEnabled),
   };
 }
@@ -83,7 +85,7 @@ export function EndScreenPreview({
   if (template === "logo_name") {
     secondary = line;
   } else if (template === "logo_cta") {
-    secondary = call || (site ? `Learn more → ${site}` : line);
+    secondary = call || (site ? `Learn more: ${site}` : line);
   } else {
     secondary = line;
     tertiary = site;
@@ -105,11 +107,7 @@ export function EndScreenPreview({
       <div className="end-screen-preview" aria-label="End screen preview">
         {logoSrc ? (
           <img src={logoSrc} alt="" className="end-screen-logo" />
-        ) : (
-          <div className="end-screen-logo placeholder">
-            <Image size={22} />
-          </div>
-        )}
+        ) : null}
         <strong>{name}</strong>
         <span className="end-screen-divider" aria-hidden="true" />
         {secondary ? <span className="end-screen-tag">{secondary}</span> : null}
@@ -198,7 +196,7 @@ export function BrandingFields({
           <input
             value={value.website}
             onChange={(e) => update("website", e.target.value)}
-            placeholder="radiantmindsma.com"
+            placeholder="yourbrand.com"
           />
         </label>
         <label className="field">
@@ -209,6 +207,18 @@ export function BrandingFields({
             placeholder="Learn. Grow. Thrive."
           />
         </label>
+        {compact ? null : (
+          <label className="field wide">
+            <span>Words and characters to avoid</span>
+            <textarea
+              rows={2}
+              maxLength={600}
+              value={value.avoidWords}
+              onChange={(e) => update("avoidWords", e.target.value)}
+              placeholder="—, synergy, game changer"
+            />
+          </label>
+        )}
         <label className="field">
           <span>CTA</span>
           <input

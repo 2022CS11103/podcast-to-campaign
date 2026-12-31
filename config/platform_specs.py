@@ -59,7 +59,7 @@ PLATFORM_SPECS = {
         "posting_cadence_days": 7,
     },
     "twitter": {
-        "label": "X / Twitter",
+        "label": "X",
         "format": "thread",
         "min_tweets": 5,
         "ideal_tweets": 8,
@@ -96,10 +96,10 @@ CANDIDATE_MAX_SECONDS = 60
 MAX_ANALYZED_CANDIDATES = 12
 
 # Scan stops once this many unique moments look "good enough".
-# Ranker still takes the top unique renders even if some sit below this.
+# The ranker keeps nothing below it, except moments the creator marked.
 MIN_OVERALL_SCORE = 60
 
-# Ranker will not keep a clip below this unless it is the only option.
+# Worth another look while scanning, never worth posting.
 USABLE_SCORE_FLOOR = 48
 
 # Encode distinct moments for Shorts vs Reels when we can.
@@ -240,3 +240,8 @@ def platforms_for_duration(duration_seconds: float) -> list:
         for p in VIDEO_PLATFORMS
         if duration_fit(duration_seconds, p) > 0
     ]
+
+
+def platform_label(platform) -> str:
+    """The name as the platform writes it: YouTube, LinkedIn, TikTok."""
+    return (PLATFORM_SPECS.get(platform) or {}).get("label") or str(platform or "Post").replace("_", " ").title()

@@ -186,13 +186,19 @@ export function AuthProvider({ children }) {
           return { error: { message: text } };
         }
       },
-      resetPassword: async (email) => {
+      resetPassword: async (email, password) => {
         if (supabase) {
           return supabase.auth.resetPasswordForEmail(email, {
             redirectTo: `${window.location.origin}/app/`,
           });
         }
-        return { error: { message: "Password reset is available after cloud login is connected." } };
+        // A local account lives only in this browser, so there is no inbox to prove it by.
+        const users = readJson(USERS_KEY, []);
+        const match = users.find((row) => row.email.toLowerCase() === email.trim().toLowerCase());
+        if (!match) return { error: { message: "No account with this email in this browser. Create one instead." } };
+        match.secret = btoa(password);
+        localStorage.setItem(USERS_KEY, JSON.stringify(users));
+        return { error: null };
       },
       signOut: async () => {
         if (supabase) return supabase.auth.signOut();

@@ -43,6 +43,7 @@ from scripts.ai.ab_engine import (
     schedule_repost,
 )
 from config.platform_specs import PLATFORM_SPECS, CANDIDATE_TARGET_SECONDS
+from utils.brand_style import endorsement_warning
 from utils.ffmpeg_tools import use_full_ffmpeg
 from utils.pipeline_timer import format_duration, snapshot as timing_snapshot
 from utils.pipeline_steps import describe_step
@@ -773,6 +774,7 @@ def campaign_board():
         ),
         "items": items,
         "campaign_posts": _campaign_post_decks(),
+        "rights_warning": endorsement_warning(bank.get("rights")),
         "calendar": calendar_from_bank({**bank, "items": items}) if items else None,
         "holds": dict(bank.get("holds") or {}),
     }

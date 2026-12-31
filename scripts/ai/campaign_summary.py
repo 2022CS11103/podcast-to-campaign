@@ -1,8 +1,13 @@
 import json
+import sys
 from pathlib import Path
 from datetime import datetime
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.append(str(PROJECT_ROOT))
+
+from config.platform_specs import platform_label
 
 
 def main():
@@ -88,7 +93,7 @@ def main():
     lines.append(f"## What was generated")
     lines.append(f"- **{summary['total_content_pieces']} content pieces** total")
     for platform, count in platform_counts.items():
-        label = platform.replace("_", " ").title()
+        label = platform_label(platform)
         lines.append(f"  - {count} × {label}")
     lines.append(f"- Spread across **{summary['campaign_span_days']} days**")
     lines.append(f"- SEO pillar blog: {'yes' if summary['pillar_blog'] else 'no'}")

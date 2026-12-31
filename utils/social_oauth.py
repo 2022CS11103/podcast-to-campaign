@@ -42,7 +42,7 @@ PLATFORMS = {
         "pkce": False,
     },
     "twitter": {
-        "label": "Twitter / X",
+        "label": "X",
         "id_keys": ("TWITTER_CLIENT_ID", "X_CLIENT_ID"),
         "secret_keys": ("TWITTER_CLIENT_SECRET", "X_CLIENT_SECRET"),
         "redirect_keys": ("TWITTER_REDIRECT_URI", "X_REDIRECT_URI"),

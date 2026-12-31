@@ -14,29 +14,21 @@ import {
 } from "lucide-react";
 import { BrandIcon } from "./BrandIcon";
 import { apiUrl, creatorApi } from "./api";
+import { platformLabel } from "./campaign";
 
 function needsReviewStatus(status) {
   const raw = String(status || "ai_generated").toLowerCase().replace(/[\s'-]+/g, "_");
   return ["ai_generated", "pending", "draft", "generated", "needs_approval", ""].includes(raw);
 }
 
-function platformLabel(platform) {
-  const key = String(platform || "");
-  return ({
-    instagram_reels: "Instagram Reels",
-    youtube_shorts: "YouTube Shorts",
-    linkedin: "LinkedIn",
-    twitter: "X",
-    tiktok: "TikTok",
-  })[key] || key.replaceAll("_", " ");
-}
-
 export function QualityChips({ item }) {
   const reasons = item?.review_reasons || [];
   const score = item?.overall_score ?? item?.quality?.overall_score;
   const topic = item?.detected_topic || item?.content_angle || item?.display_angle;
+  const avoided = (item?.variants || []).find((v) => v.id === item.variant_id)?.avoided_words || [];
   return (
     <div className="quality-chips">
+      {avoided.length ? <span className="quality-chip avoid">Uses: {avoided.join(", ")}</span> : null}
       {score != null && score !== "" ? (
         <span className="quality-chip score">Score {Math.round(Number(score))}</span>
       ) : null}
@@ -207,6 +199,7 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
       />
       {error ? <Notice>{error}</Notice> : null}
       <CaptionBanner onDone={loadBoard} />
+      {board?.rights_warning ? <div className="notice info"><Sparkles size={19} /><span>{board.rights_warning}</span></div> : null}
 
       <div className="result-kpis">
         <div><Sparkles size={19} /><span>Needs approval</span><strong>{pendingCount}</strong></div>
@@ -267,10 +260,10 @@ export function ReviewPage({ AppShell, PageHeading, Notice }) {
               <article className="review-card" key={item.id || `${item.assigned_platform}-${item.scheduled_date}`}>
                 <div className="review-card-top">
                   <span className="cal-chip">
-                    <BrandIcon platform={item.assigned_platform} size={14} label={item.assigned_platform} />
+                    <BrandIcon platform={item.assigned_platform} size={14} label={platformLabel(item.assigned_platform)} />
                     {platformLabel(item.assigned_platform)}
                   </span>
-                  <span>{item.duration_seconds ? `${Math.round(item.duration_seconds)}s` : (item.play_url ? "Video" : "Copy")}</span>
+                  <span>{!item.play_url ? "Text" : item.duration_seconds ? `${Math.round(item.duration_seconds)}s` : "Video"}</span>
                   {reviewing ? (
                     <div className="review-card-actions">
                       <button

@@ -954,3 +954,83 @@ def test_demo_limit_only_where_packs_are_sold(monkeypatch):
     monkeypatch.delenv("BILLING_FREE_DEMO")
     monkeypatch.setattr(billing, "billing_enforced", lambda: True)
     assert billing.free_demo_gate_enabled()
+
+
+def test_only_clips_that_reach_the_bar_are_kept(monkeypatch):
+    from scripts.ai import clip_ranker as ranker
+
+    def clip(i, score):
+        return {"chunk_id": i, "start": i * 100, "end": i * 100 + 40, "overall_score": score, "text": f"topic{i} word{i} other{i}"}
+
+    monkeypatch.setattr(ranker, "known_times", lambda: [])
+    clips = [clip(1, 82), clip(2, 60), clip(3, 54), clip(4, 54)]
+    assert [c["chunk_id"] for c in ranker.pick_clips(clips, 4)] == [1, 2]
+    assert [c["chunk_id"] for c in ranker.pick_clips(clips[2:], 4)] == [3]
+    monkeypatch.setattr(ranker, "known_times", lambda: [410.0])
+    assert [c["chunk_id"] for c in ranker.pick_clips(clips, 4)] == [1, 2, 4]
+
+
+def test_avoided_characters_are_removed_and_words_are_found():
+    from utils.brand_style import avoid_list, clean, found_words
+
+    brand = {"avoid_words": "—, synergy, –\ngame changer, !"}
+    assert avoid_list(brand) == ["—", "synergy", "–", "game changer", "!"]
+    assert avoid_list({"avoid_words": "em dash, Em dashes"}) == ["—"]
+    assert clean("Craft — not hype—wins. — Virgil\n— Name\n1990–2000 now!", brand) == "Craft, not hype, wins. Virgil\nName\n1990-2000 now."
+    assert found_words("Synergy is a GAME CHANGER", brand) == ["synergy", "game changer"]
+    assert found_words("synergystic", brand) == []
+    assert clean("Same — text", {}) == "Same — text"
+
+
+def test_a_post_with_an_avoided_word_is_written_again(monkeypatch):
+    from scripts.ai import content_generator as writer
+
+    asked = []
+
+    def answer(prompt, step):
+        asked.append(prompt)
+        word = "synergy" if len(asked) == 1 else "teamwork"
+        return json.dumps({"variants": [{"id": i, "hook": f"Real {word}", "caption": "One — two"} for i in "ABC"]})
+
+    monkeypatch.setattr(writer, "generate_text", answer)
+    brand = {"avoid_words": "—, synergy", "website": "https://velo.ce", "brand_name": "Velocé", "video_owner": "other", "logo_path": "x/y.png"}
+    rows = writer.generate_item_variants({"id": "1", "assigned_platform": "linkedin", "hook": "h", "summary": "s"}, {}, brand)
+    assert len(asked) == 2 and rows[0]["hook"] == "Real teamwork" and rows[0]["caption"] == "One, two" and rows[0]["avoided_words"] == []
+    assert "velo.ce" not in asked[0] and "logo_path" not in asked[0] and "endorses the brand" in asked[0]
+
+
+def test_someone_elses_words_get_a_warning():
+    from utils.brand_style import endorsement_warning, writing_brand
+
+    brand = {"brand_name": "Velocé", "website": "velo.ce", "video_speakers": "Virgil Abloh"}
+    assert endorsement_warning(brand) == "" and endorsement_warning(None) == "" and writing_brand(brand)["website"]
+    text = endorsement_warning({**brand, "video_owner": "other", "end_screen_enabled": True})
+    assert "Virgil Abloh" in text and "Velocé" in text and "end screen" in text
+
+
+def test_end_card_writes_accents_and_leaves_no_hole_without_a_logo(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from scripts.video import brand_end_screen as card
+
+    monkeypatch.setattr(card, "SYSTEM_FONTS", ())
+    drawn = []
+    real = card.ImageFont.truetype
+    monkeypatch.setattr(card.ImageFont, "truetype", lambda path, size: drawn.append((path, size)) or real(path, size))
+    for i, name in enumerate(("Maison Velocé", "Maison Veloce\u0301")):
+        card.render_end_card_image({"brand_name": name, "website": "https://maisonveloce.com"}, 1080, 1920, tmp_path / f"{i}.png")
+    one, two = (Image.open(tmp_path / f"{i}.png") for i in (0, 1))
+    assert one.tobytes() == two.tobytes()  # both ways to type é
+    assert drawn and all("assets" in str(path) for path, _ in drawn)
+    # Nothing glows where the missing logo would be.
+    assert one.getpixel((540, 400)) == one.getpixel((540, 401)) or max(one.getpixel((540, 400))) < 40
+    font = card._font("Anticonstitutionnellement", 112, 885, bold=True)
+    assert font.getlength("Anticonstitutionnellement") <= 885
+
+
+def test_calendar_lists_only_planned_platforms():
+    from utils.campaign_calendar import build_month
+
+    rows = [{"assigned_platform": "linkedin", "scheduled_date": "2027-01-02"}, {"assigned_platform": "youtube_shorts", "scheduled_date": "2027-02-02"}]
+    month = build_month(rows, 2027, 1)
+    assert month["platforms"] == ["youtube_shorts", "linkedin"] and month["blocked_days"] == 1

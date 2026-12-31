@@ -77,6 +77,7 @@ export const DEFAULT_CAMPAIGN = {
   source: "",
   sourceStart: "",
   sourceEnd: "",
+  videoOwner: "",
   brandName: "",
   website: "",
   tagline: "",
@@ -137,7 +138,7 @@ export const PLATFORM_META = {
   youtube: { name: "YouTube", detail: "Shorts + long-form", tone: "red" },
   instagram: { name: "Instagram", detail: "Reels + carousels", tone: "pink" },
   linkedin: { name: "LinkedIn", detail: "Authority posts", tone: "blue" },
-  twitter: { name: "Twitter / X", detail: "Threads + replies", tone: "slate" },
+  twitter: { name: "X", detail: "Threads + replies", tone: "slate" },
 };
 
 export const PLAN_PLATFORM_LABELS = {
@@ -148,10 +149,21 @@ export const PLAN_PLATFORM_LABELS = {
   twitter: "X",
 };
 
+/** The name as the platform writes it. CSS "capitalize" makes "Youtube" and "Linkedin". */
+export function platformLabel(platform) {
+  const key = String(platform || "");
+  return PLAN_PLATFORM_LABELS[key] || PLATFORM_META[key]?.name || key.replaceAll("_", " ");
+}
+
+export function count(number, word) {
+  const total = Number(number) || 0;
+  return `${total} ${word}${total === 1 ? "" : "s"}`;
+}
+
 export const CALENDAR_PLATFORMS = {
   youtube_shorts: { short: "YT", label: "YouTube", tone: "red" },
   instagram_reels: { short: "IG", label: "Instagram", tone: "pink" },
   tiktok: { short: "TT", label: "TikTok", tone: "mint" },
   linkedin: { short: "in", label: "LinkedIn", tone: "blue" },
-  twitter: { short: "X", label: "Twitter / X", tone: "slate" },
+  twitter: { short: "X", label: "X", tone: "slate" },
 };

@@ -12,13 +12,14 @@ from utils.sentences import apply_to_clip
 from utils.show_detect import keyword_hits
 from config.clip_length import clip_length
 from config.show_style import load_resolved
+from scripts.ai.episode_map import known_times
 from utils.brand_settings import load_brand
+from utils.brand_style import clean
 from config.platform_specs import (
     clips_wanted,
     duration_fit,
     VIDEO_PLATFORMS,
     MIN_OVERALL_SCORE,
-    USABLE_SCORE_FLOOR,
 )
 
 
@@ -144,7 +145,7 @@ def _said_the_same(a, b):
 
 
 def pick_clips(ranked, needed):
-    """The best distinct moments above the quality floor, best first.
+    """The best distinct moments that reach the quality bar, best first.
 
     Fewer good clips beats a full quota of weak ones: the router leaves the
     extra slots empty. At least one clip always ships so a run is never blank.
@@ -152,11 +153,14 @@ def pick_clips(ranked, needed):
     if not ranked:
         return []
     chosen = []
+    times = known_times()
     ids = {c.get("chunk_id") for c in ranked}
     for clip in ranked:
         if len(chosen) >= max(1, needed):
             break
-        if float(clip.get("overall_score") or 0) < USABLE_SCORE_FLOOR or clip.get("is_promo"):
+        # A moment the creator marked is their choice, whatever we scored it.
+        marked = any(float(clip.get("start") or 0) <= t <= float(clip.get("end") or 0) for t in times)
+        if clip.get("is_promo") or not (marked or float(clip.get("overall_score") or 0) >= MIN_OVERALL_SCORE):
             continue
         twin = clip.get("duplicate_of")
         if twin in ids and any(c.get("chunk_id") == twin for c in chosen):
@@ -166,6 +170,7 @@ def pick_clips(ranked, needed):
         chosen.append(clip)
     if not chosen:
         chosen = [ranked[0]]
+        print(f"No moment reached {MIN_OVERALL_SCORE}. Keeping the single best one so the campaign is not empty.")
     print(f"Ranker: {len(ranked)} scored, picked {len(chosen)} (asked {needed}).")
     return chosen
 
@@ -229,6 +234,11 @@ def main():
         raise RuntimeError(
             "No scored moments to cut. Try another source, or a later section of the talk."
         )
+
+    brand = load_brand()
+    for clip in top_clips:
+        for key in ("hook", "summary"):
+            clip[key] = clean(clip.get(key), brand)
 
     output = {
         "total_selected": len(top_clips),
