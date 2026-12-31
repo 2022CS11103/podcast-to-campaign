@@ -13,6 +13,7 @@ from utils.cost_tracker import generate_report, reset_log
 from utils.content_plan import plan_is_usable, normalize_plan
 from utils.brand_settings import merge_and_save, load_brand
 from utils.ready_folder import build as build_ready_folder
+from utils.ffmpeg_tools import use_full_ffmpeg
 from utils.pipeline_timer import reset as reset_timer, log_step, finish, snapshot, format_duration
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +35,8 @@ class JobStopped(Exception):
 def _public_error(exc: Exception) -> str:
     text = str(exc)
     lowered = text.lower()
+    # These words also turn up in other errors, so only a failed download may blame YouTube.
+    downloading = any(sign in lowered for sign in ("download_video.py", "youtube blocked this download", "download failed"))
     bot = "not a bot" in lowered or "sign in to confirm" in lowered or "bot check" in lowered
     locked = any(
         hint in lowered
@@ -46,7 +49,7 @@ def _public_error(exc: Exception) -> str:
     )
     forbidden = "http error 403" in lowered or "po token" in lowered or "403 forbidden" in lowered
     errno22 = "errno 22" in lowered or "invalid argument" in lowered
-    if bot or locked or forbidden:
+    if downloading and (bot or locked or forbidden):
         marker = "YouTube blocked this download"
         if marker in text:
             return text[text.rfind(marker):].strip()[:1200]
@@ -60,9 +63,9 @@ def _public_error(exc: Exception) -> str:
             "Try Again — paste-a-link does not require a signed-in browser. "
             "If YouTube keeps challenging this network, upload the MP4 instead."
         )
-    if errno22:
+    if downloading and errno22:
         return (
-            "YouTube download hit a Windows file error while saving the video. "
+            "The YouTube video could not be saved on this computer. "
             "Try Again once. If it keeps failing, use Upload video with the MP4 instead."
         )
     if "Traceback (most recent call last)" in text:
@@ -341,6 +344,11 @@ def _worker():
             reset_timer()
             job_manager.clear_stop_flag()
             job_manager.update(job_id, started_at=time.time(), timing=snapshot())
+
+            # Found out now, not after ten minutes of listening to the video.
+            problem = use_full_ffmpeg()
+            if problem:
+                raise RuntimeError(problem)
 
             # Wipe scratch folders now. Keep last campaign's playable
             # Shorts/Reels until we are about to cut replacements.

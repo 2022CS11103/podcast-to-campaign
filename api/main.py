@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import json
+import logging
 import os
 import time
 import uuid
@@ -42,6 +43,7 @@ from scripts.ai.ab_engine import (
     schedule_repost,
 )
 from config.platform_specs import PLATFORM_SPECS, CANDIDATE_TARGET_SECONDS
+from utils.ffmpeg_tools import use_full_ffmpeg
 from utils.pipeline_timer import format_duration, snapshot as timing_snapshot
 from utils.pipeline_steps import describe_step
 from utils.campaign_calendar import from_bank as calendar_from_bank
@@ -124,6 +126,23 @@ app.add_middleware(
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
+ffmpeg_problem = use_full_ffmpeg()
+if ffmpeg_problem:
+    print(f"\n{ffmpeg_problem}\n", flush=True)
+
+
+class _QuietPolling(logging.Filter):
+    """Open pages ask for progress every few seconds. Only failures are worth a log line."""
+
+    def filter(self, record):
+        args = record.args if isinstance(record.args, tuple) else ()
+        if len(args) < 5:
+            return True
+        polled = str(args[2]).startswith(("/status/", "/jobs/active", "/api/status/", "/api/jobs/active"))
+        return not (polled and args[1] == "GET" and args[4] == 200)
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 PUBLIC_FRONTEND_URL = os.getenv(
     "FRONTEND_URL", "/app"
 ).rstrip("/")
@@ -998,9 +1017,9 @@ def process_video(
 
     # Consume free demo when this run is not covered by a paid pack.
     try:
-        from utils.billing import mark_free_demo_used, stripe_entitled
+        from utils.billing import free_demo_gate_enabled, mark_free_demo_used, stripe_entitled
 
-        if email and not stripe_entitled(email):
+        if email and free_demo_gate_enabled() and not stripe_entitled(email):
             mark_free_demo_used(email)
     except Exception:
         pass

@@ -5,7 +5,8 @@ import { creatorApi } from "./api";
 import { PROCESSING_STEPS } from "./campaign";
 
 const ActiveJobContext = createContext({ job: null, ended: null, refresh: async () => null, begin: () => {}, dismiss: () => {}, seen: () => {} });
-const POLL_MS = 4000;
+const RUNNING_MS = 5000;
+const IDLE_MS = 30000;
 
 /** One place that knows whether a campaign is being made. The server is asked, so a refresh or a new tab knows too. */
 export function ActiveJobProvider({ children }) {
@@ -13,6 +14,9 @@ export function ActiveJobProvider({ children }) {
   const [ended, setEnded] = useState(null);
   const running = useRef("");
   const started = useRef(0);
+  const pathname = useLocation().pathname;
+  // The progress page asks for itself, so asking twice there is waste.
+  const pace = job && !pathname.startsWith("/processing") ? RUNNING_MS : IDLE_MS;
 
   const refresh = useCallback(async () => {
     const asked = started.current;
@@ -42,14 +46,16 @@ export function ActiveJobProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    const back = () => document.visibilityState === "visible" && refresh();
     refresh();
-    const timer = setInterval(refresh, POLL_MS);
-    window.addEventListener("focus", refresh);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
   }, [refresh]);
+
+  useEffect(() => {
+    const timer = setInterval(() => document.visibilityState === "visible" && refresh(), pace);
+    return () => clearInterval(timer);
+  }, [refresh, pace]);
 
   const begin = useCallback((jobId) => {
     started.current += 1;

@@ -10,6 +10,7 @@ google-api-python-client
 google-auth-oauthlib
 cryptography
 faster-whisper>=1.1
+imageio-ffmpeg>=0.6
 opencv-python>=4.8
 numpy
 pillow

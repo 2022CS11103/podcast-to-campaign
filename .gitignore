@@ -9,6 +9,10 @@ memory/subscriptions.json
 # Emails of people who used the free demo
 memory/free_demos.json
 
+# Your own brand and plan, written by the app
+brand_context.json
+content_plan.json
+
 # Generated outputs
 output/
 input/

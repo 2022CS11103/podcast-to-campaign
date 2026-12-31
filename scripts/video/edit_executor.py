@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,7 @@ from scripts.video.reframe import analyze, plan_shots, probe, settle_filter, vid
 from scripts.video.romanize import romanize
 from scripts.video.sfx import build_bed, find_track
 from utils.brand_settings import load_brand
+from utils.ffmpeg_tools import use_full_ffmpeg
 
 OUTPUT = PROJECT_ROOT / "output"
 SHORTS_DIR = OUTPUT / "final_shorts"
@@ -77,7 +79,13 @@ def _ffmpeg(args, cwd=None):
         cwd=str(cwd) if cwd else None,
     )
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or "").strip()[-1500:] or f"ffmpeg exit {result.returncode}")
+        raise RuntimeError(ffmpeg_reason(result.stderr) or f"ffmpeg exit {result.returncode}")
+
+
+def ffmpeg_reason(stderr):
+    """The cause, on one line. ffmpeg repeats the whole filter list, which hides it."""
+    rows = [re.sub(r"^\[[^\]]* @ [^\]]*\] ", "", r.strip()) for r in (stderr or "").splitlines() if r.strip()]
+    return " | ".join(dict.fromkeys(r if len(r) < 200 else r[:140] + "..." for r in rows))[:900]
 
 
 def output_fps(info):
@@ -316,8 +324,11 @@ def _silences(plan, words, pieces):
     return out
 
 
-def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None):
-    """Render one clip. Writes `dest` only when the whole render worked."""
+def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None, plain_audio=False):
+    """Render one clip. Writes `dest` only when the whole render worked.
+
+    `plain_audio` uses the recorded sound as it is: no filters, music or effects.
+    """
     source, dest = Path(source), Path(dest)
     info = info or probe(source)
     fps = output_fps(info)
@@ -369,14 +380,17 @@ def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None
         voice = loud if np.abs(track).max(initial=0) > 1e-4 else ""
         graph += [
             f"[{last}]ass=captions.ass:fontsdir=fonts,format=yuv420p[vout]",
-            f"[1:a]{voice}aresample={AUDIO_RATE}[voice]",
-            # The voice is levelled first: mixing before would let a whoosh turn it down.
-            f"[voice][2:a]amix=inputs=2:duration=first:normalize=0,"
-            f"alimiter=limit=0.84:level=false,aresample={AUDIO_RATE}[aout]",
         ]
+        if not plain_audio:
+            graph += [
+                f"[1:a]{voice}aresample={AUDIO_RATE}[voice]",
+                # The voice is levelled first: mixing before would let a whoosh turn it down.
+                f"[voice][2:a]amix=inputs=2:duration=first:normalize=0,"
+                f"alimiter=limit=0.84:level=false,aresample={AUDIO_RATE}[aout]",
+            ]
         _ffmpeg([
             "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "audio.wav", "-i", "bed.wav", *inputs,
-            "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]",
+            "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "1:a" if plain_audio else "[aout]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
             "-t", f"{seconds:.4f}", "-movflags", "+faststart", "final.mp4",
@@ -404,8 +418,8 @@ def render_recipe(source, recipe, segments, dest, subtitle, plan=None, info=None
 
 def render_checked(source, recipe, segments, dest, subtitle, plan=None, info=None):
     """Render, measure the real file, and retry once in the safest style."""
-    def attempt(r):
-        done = render_recipe(source, r, segments, dest, subtitle, plan, info)
+    def attempt(r, **options):
+        done = render_recipe(source, r, segments, dest, subtitle, plan, info, **options)
         return done, evaluate(Path(dest), expected_cues=done["cues"] if r["captions"] else None)
 
     try:
@@ -416,10 +430,10 @@ def render_checked(source, recipe, segments, dest, subtitle, plan=None, info=Non
     except ValueError:
         raise  # a bad edit, not a bad render: tell the person instead
     except Exception as exc:
-        problem = str(exc)[-300:]
-    _say(f"    first render failed ({problem}) - retrying full frame, no jump cuts or effects")
+        problem = str(exc)[:300]
+    _say(f"    first render failed ({problem}) - retrying full frame, no jump cuts, effects or sound processing")
     safe = {**recipe, "layout": "fit", "cut_level": "off", "zooms": False, "effects": "off"}
-    done, report = attempt(safe)
+    done, report = attempt(safe, plain_audio=True)
     return {**done, "fallback": True, "error": problem}, report, safe
 
 
@@ -524,7 +538,7 @@ def run_edits(source: Path, saved=None, captions=None):
                 + (f"  issues: {', '.join(report['failures'])}" if report["failures"] else "")
             )
         except Exception as exc:
-            row.update({"ok": False, "error": str(exc)[-400:]})
+            row.update({"ok": False, "error": str(exc)[:400]})
             _say(f"  short_{i} failed: {str(exc)[-300:]}")
         row["recipe"] = recipe
         return row, report
@@ -559,6 +573,9 @@ def main():
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, OSError, ValueError):
             pass
+    problem = use_full_ffmpeg()
+    if problem:
+        sys.exit(problem)
     run_edits(Path(sys.argv[1]))
 
 

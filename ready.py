@@ -59,6 +59,7 @@ def empty():
 
 def right_python():
     """Run again with the Python that has the app's libraries, if this one doesn't."""
+    os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
     try:
         import cv2, dotenv, numpy, PIL  # noqa: E401,F401
         return
@@ -115,11 +116,11 @@ def check():
 
 def remake():
     prepare()
-    if not shutil.which("ffmpeg"):
-        sys.exit("ffmpeg was not found. Install it and open a new PowerShell window.")
-    filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
-    if " ass " not in filters:
-        sys.exit("This ffmpeg cannot write captions (it has no 'ass' filter). Install the full build of ffmpeg.")
+    from utils.ffmpeg_tools import use_full_ffmpeg
+
+    problem = use_full_ffmpeg()
+    if problem:
+        sys.exit(problem)
 
     from scripts.video import edit_executor as editor
     from scripts.video.brand_end_screen import apply_brand_end_screens

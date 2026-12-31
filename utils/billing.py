@@ -130,9 +130,9 @@ def billing_enforced() -> bool:
 
 
 def free_demo_gate_enabled() -> bool:
-    """One free campaign per email, then pay. Default on."""
-    soft = (os.getenv("BILLING_FREE_DEMO") or "true").strip().lower()
-    return soft not in {"0", "false", "no", "off"}
+    """One free campaign per email, then pay. Only where packs are really sold, unless set."""
+    soft = (os.getenv("BILLING_FREE_DEMO") or "").strip().lower()
+    return soft in {"1", "true", "yes", "on"} if soft else billing_enforced()
 
 
 DEMO_FILE = PROJECT_ROOT / "memory" / "free_demos.json"
@@ -429,7 +429,7 @@ def status_payload(email: str | None) -> dict:
         message = "Pick a campaign pack (14 / 30 / 45 / 60 days) to generate."
 
     return {
-        "billing_enabled": True if (checkout or demo_used or free_demo_gate_enabled()) else flag_on,
+        "billing_enabled": True if (checkout or free_demo_gate_enabled()) else flag_on,
         "billing_preview": flag_on and not checkout,
         "checkout_ready": checkout,
         "email": key,

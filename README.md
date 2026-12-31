@@ -31,9 +31,29 @@ Do these steps in order the first time. After that, jump to [Start it again](#st
 
 ### 0. What you need installed
 
-- Python 3.10 or newer  
+- Python 3.12 recommended. 3.15 is too new: some packages do not install on it  
 - Node.js 18 or newer, only if you change the interface  
 - [FFmpeg](https://ffmpeg.org/) on your PATH (`ffmpeg -version` should work)
+
+- A Gemini API key of your own, free from [Google AI Studio](https://aistudio.google.com/apikey)
+
+On Windows, these install everything. Close PowerShell and open it again afterwards:
+
+```powershell
+winget install Python.Python.3.12
+winget install Git.Git
+winget install Gyan.FFmpeg
+```
+
+On a Mac, with [Homebrew](https://brew.sh/):
+
+```bash
+brew install python@3.12 git ffmpeg
+```
+
+Homebrew's FFmpeg cannot draw captions. That is fine: `pip install -r requirements.txt` brings one that can, and the app picks it by itself.
+
+About 8 GB of memory, 4 processor cores and 10 GB of free disk space are enough. No graphics card is needed. The first campaign also downloads the speech model, so it takes longer.
 
 ### 1. Open the project
 
@@ -42,11 +62,10 @@ git clone https://github.com/2022CS11103/podcast-to-campaign.git
 cd podcast-to-campaign
 ```
 
-
 ### 2. Create a virtualenv and install Python packages
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 ```
@@ -54,7 +73,7 @@ pip install -r requirements.txt
 macOS/Linux:
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
@@ -66,7 +85,6 @@ In the **repo root** (same folder as `api/`), create `.env`. Do not commit this 
 ```
 GEMINI_API_KEY=your_key
 FRONTEND_URL=http://127.0.0.1:8000/app
-BILLING_FREE_DEMO=false     # without this, each email can make one campaign only
 ```
 
 Optional extras for the clip effects:
@@ -206,7 +224,7 @@ BILLING_BYPASS_EMAILS=you@example.com
    - `invoice.payment_failed`
 5. Restart Uvicorn. Users pick a pack on **Billing**; Strategy highlights the pack that matches their campaign duration. Generating a longer calendar than the pack allows returns **402**.
 
-Leave `BILLING_ENFORCE` unset while testing (recommended). Generation stays open; packs can still show as a preview if `BILLING_ENABLED=true`. Checkout and the Strategy paywall only run when **both** `BILLING_ENABLED` and `BILLING_ENFORCE` are on with a real `sk_test_…` / `sk_live_…` key.
+Leave `BILLING_ENFORCE` unset while testing (recommended). There is no campaign limit then. With it on, each email gets one free campaign first; `BILLING_FREE_DEMO=false` removes that. Generation stays open; packs can still show as a preview if `BILLING_ENABLED=true`. Checkout and the Strategy paywall only run when **both** `BILLING_ENABLED` and `BILLING_ENFORCE` are on with a real `sk_test_…` / `sk_live_…` key.
 
 ### If you change the code
 
@@ -234,6 +252,25 @@ Then open the Vite URL (usually `http://127.0.0.1:5173/app/`). For a single URL 
 6. Open **Insights** for the summary, chapters and every moment the AI found, or to make a clip from any part of the video  
 7. Open **Clip editor** to cut words, move the start and end, change framing, or fix a caption, then render that one clip again  
 8. Review the library and **Calendar** - pause a channel or skip a day anytime  
+
+## Trying every feature
+
+Use a 10-15 minute video of people talking. An uploaded HD file works best. Keep the terminal open until the campaign is done.
+
+- [ ] Sign up, then skip Accounts
+- [ ] **Content:** add a video, set 2 Reels and 2 Shorts, press Generate
+- [ ] **Processing:** open other pages, refresh, and come back to Content. The live progress should still be there
+- [ ] **Library:** play every video. Is the moment interesting? Does it start and end at a sensible place?
+- [ ] **Captions:** are the words right? Do they match the voice? Do they cover a face?
+- [ ] **Clip editor:** cut a few words, fix one caption word, change the key word look, press Render changes
+- [ ] **Insights:** is the summary right? Make your own clip from any part
+- [ ] **Review:** approve one post, reject one
+- [ ] **Calendar:** pause a platform, then resume it
+- [ ] **Library:** download a video and copy its caption
+
+For each problem, open a GitHub issue with the page, what you clicked, what you expected, what happened, a screenshot, and the last 10 lines of the terminal. Never include your `.env` file or API key.
+
+Also useful: the length of the video, how long the campaign took, and how many of the clips you would really post.
 
 ## Repo map
 

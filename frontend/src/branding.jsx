@@ -187,7 +187,7 @@ export function BrandingFields({
           <input
             value={value.brandName}
             onChange={(e) => update("brandName", e.target.value)}
-            placeholder="Radiant Minds"
+            placeholder="Your brand"
           />
           {value.endScreenEnabled && !String(value.brandName || "").trim() ? (
             <small className="field-error">Brand name is required for the end screen.</small>

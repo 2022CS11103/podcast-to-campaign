@@ -884,3 +884,73 @@ def test_director_topic_is_checked():
     assert base["caption_topic"] == "auto" and clean_recipe({**base, "caption_topic": "money"}, base)["caption_topic"] == "money"
     with pytest.raises(ValueError):
         clean_recipe({**base, "caption_topic": "neon"}, base)
+
+
+def test_ffmpeg_without_captions_is_replaced(tmp_path, monkeypatch):
+    from utils import ffmpeg_tools as tools
+
+    lean, full = tmp_path / "lean", tmp_path / "full"
+    gaps = {str(lean / "ffmpeg"): {"ass"}, str(full / "ffmpeg"): set()}
+    monkeypatch.setattr(tools, "_chosen", None)
+    monkeypatch.setattr(tools, "missing_parts", lambda b: gaps[str(b)])
+    monkeypatch.setattr(tools.shutil, "which", lambda name, path=None: f"/x/{name}")
+    monkeypatch.setattr(tools, "_candidates", lambda: iter([str(lean / "ffmpeg"), None, str(full / "ffmpeg")]))
+    monkeypatch.setenv("PATH", "/x")
+    assert tools.use_full_ffmpeg() == ""
+    assert tools.os.environ["PATH"].startswith(str(full))
+
+    monkeypatch.setattr(tools, "_chosen", None)
+    monkeypatch.setattr(tools, "_candidates", lambda: iter([str(lean / "ffmpeg"), None]))
+    assert "missing: ass" in tools.use_full_ffmpeg()
+    monkeypatch.setattr(tools, "_candidates", lambda: iter([None]))
+    assert "not found" in tools.use_full_ffmpeg()
+
+
+def test_ffmpeg_reason_names_the_cause():
+    from scripts.video.edit_executor import ffmpeg_reason
+
+    chain = "[0:v]ass=c.ass[v];[1:a]" + "loudnorm=I=-14," * 40 + "alimiter=level=false[aout]"
+    text = ffmpeg_reason(f"[AVFilterGraph @ 0x1] No such filter: 'ass'\n[AVFilterGraph @ 0x1] Error parsing filterchain '{chain}'\nError : Invalid argument\n")
+    assert text.startswith("No such filter: 'ass' | ") and text.endswith("Invalid argument") and "alimiter" not in text
+
+
+def test_failed_render_retries_with_untouched_sound(monkeypatch, tmp_path):
+    from scripts.video import edit_executor as editor
+
+    calls = []
+
+    def render(source, recipe, segments, dest, subtitle, plan, info, plain_audio=False):
+        calls.append((recipe["effects"], plain_audio))
+        if not plain_audio:
+            raise RuntimeError("Invalid argument")
+        return {"cues": 3}
+
+    monkeypatch.setattr(editor, "render_recipe", render)
+    monkeypatch.setattr(editor, "evaluate", lambda *a, **k: {"critical_failures": []})
+    done, _, used = editor.render_checked("a", {"captions": True, "effects": "full"}, [], tmp_path / "x.mp4", "s")
+    assert calls == [("full", False), ("off", True)] and done["fallback"] and "plain_audio" not in used
+
+
+def test_only_a_failed_download_blames_youtube():
+    from api.pipeline_runner import _public_error
+
+    trace = "Traceback (most recent call last):\n  x\nRuntimeError: No clip could be rendered. Last error: No such filter: 'ass' | Error : Invalid argument"
+    shown = _public_error(RuntimeError("python scripts/video/edit_executor.py a.mp4\n" + trace))
+    assert "No such filter: 'ass'" in shown and "YouTube" not in shown and "Windows" not in shown
+    assert "YouTube" not in _public_error(RuntimeError("scripts/ai/x.py failed: 403 Forbidden"))
+    assert "could not be saved" in _public_error(RuntimeError("python scripts/pipeline/download_video.py u\n[Errno 22] Invalid argument"))
+    assert "blocked" in _public_error(RuntimeError("python scripts/pipeline/download_video.py u\nHTTP Error 403"))
+
+
+def test_demo_limit_only_where_packs_are_sold(monkeypatch):
+    from utils import billing
+
+    for key in ("BILLING_FREE_DEMO", "BILLING_ENFORCE", "BILLING_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    status = billing.status_payload("new@person.com")
+    assert status["entitled"] and not status["demo_remaining"] and not status["message"]
+    monkeypatch.setenv("BILLING_FREE_DEMO", "true")
+    assert billing.free_demo_gate_enabled()
+    monkeypatch.delenv("BILLING_FREE_DEMO")
+    monkeypatch.setattr(billing, "billing_enforced", lambda: True)
+    assert billing.free_demo_gate_enabled()

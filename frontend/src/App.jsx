@@ -1288,6 +1288,11 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
     if (!jobId) return undefined;
     let active = true;
     let timer;
+    // A hidden tab stops asking and catches up when it is opened again.
+    const later = (wait) => {
+      if (document.visibilityState === "visible") timer = setTimeout(poll, wait);
+      else document.addEventListener("visibilitychange", poll, { once: true });
+    };
     const poll = async () => {
       try {
         const next = await creatorApi.status(jobId);
@@ -1301,7 +1306,7 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
             timer = setTimeout(() => navigate(`/complete/${jobId}`), 900);
           }
         } else if (next.status !== "failed") {
-          timer = setTimeout(poll, 2000);
+          later(3000);
         }
       } catch (error) {
         if (!active) return;
@@ -1311,13 +1316,14 @@ function ProcessingPage({ currentJob, onComplete, plan, setPlan }) {
           return;
         }
         setPollError(error.message);
-        timer = setTimeout(poll, 4000);
+        later(5000);
       }
     };
     poll();
     return () => {
       active = false;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [jobId, navigate, onComplete, stayOnProgress, seen]);
 
